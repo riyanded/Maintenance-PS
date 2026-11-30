@@ -21,14 +21,37 @@
     <script type="text/babel">
       // GANTI URL DI BAWAH INI DENGAN URL WEB APP GOOGLE APPS SCRIPT ANDA
       const GAS_URL =
-        "https://script.google.com/macros/s/AKfycbzAk8Lxbx0RYiHF6OQ4aAF6AUKRYJiGEVZdj1nM-oD7Y2o3QGikFS0ZNHeAoQF0x7AL/exec";
+        "https://script.google.com/macros/s/AKfycbx2cZRcyusMp7nUwKT_SYzBYWwVZ051ZiNpsh4DvQgC5IGiR9uM-DAFdIF9Y6dNK171/exec";
 
       const { useState, useEffect, useMemo } = React;
+
+      // Fungsi kompresi foto otomatis (maks lebar 800px, kualitas 70%) agar upload dari HP cepat
+      function compressImage(file) {
+        return new Promise((resolve, reject) => {
+          const reader = new FileReader();
+          reader.readAsDataURL(file);
+          reader.onload = (event) => {
+            const img = new Image();
+            img.src = event.target.result;
+            img.onload = () => {
+              const canvas = document.createElement("canvas");
+              const maxWidth = 800;
+              const scale = Math.min(1, maxWidth / img.width);
+              canvas.width = img.width * scale;
+              canvas.height = img.height * scale;
+              const ctx = canvas.getContext("2d");
+              ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
+              resolve(canvas.toDataURL("image/jpeg", 0.7));
+            };
+            img.onerror = reject;
+          };
+          reader.onerror = reject;
+        });
+      }
 
       function App() {
         const [assets, setAssets] = useState([]);
         const [loading, setLoading] = useState(true);
-        const [submitting, setSubmitting] = useState(false);
 
         const [teknisi, setTeknisi] = useState("");
         const [tanggal, setTanggal] = useState(
@@ -51,10 +74,12 @@
                 setAssets(
                   json.data.map((item, idx) => ({
                     ...item,
-                    // Membuat uniqueKey internal agar tidak bentrok jika ada ID ganda di Sheet
                     uniqueKey: `${item.id}-${item.lokasi}-${idx}`,
                     status: "Normal",
                     catatan: "",
+                    fotoBase64: "",
+                    isSending: false,
+                    isSent: false,
                   })),
                 );
               }
@@ -96,70 +121,71 @@
           });
         }, [assets, selectedLokasi, selectedType, search]);
 
-        const summary = useMemo(() => {
-          return {
-            total: filteredAssets.length,
-            normal: filteredAssets.filter((a) => a.status === "Normal").length,
-            warning: filteredAssets.filter((a) => a.status === "Warning")
-              .length,
-            rusak: filteredAssets.filter((a) => a.status === "Rusak").length,
-          };
-        }, [filteredAssets]);
-
-        // Update berdasarkan uniqueKey, bukan item.id
-        const updateItem = (uniqueKey, field, value) => {
+        const updateItem = (uniqueKey, updates) => {
           setAssets((prev) =>
             prev.map((item) =>
-              item.uniqueKey === uniqueKey ? { ...item, [field]: value } : item,
+              item.uniqueKey === uniqueKey ? { ...item, ...updates } : item,
             ),
           );
         };
 
-        const handleSubmit = async (e) => {
-          e.preventDefault();
+        const handlePhotoChange = async (uniqueKey, e) => {
+          const file = e.target.files?.[0];
+          if (!file) return;
+          try {
+            const compressed = await compressImage(file);
+            updateItem(uniqueKey, { fotoBase64: compressed });
+          } catch (err) {
+            alert("Gagal memproses foto.");
+          }
+        };
+
+        // Kirim per 1 item asset
+        const handleSendItem = async (item) => {
           if (!teknisi.trim()) {
-            alert("Harap isi Nama Teknisi terlebih dahulu.");
+            alert("Harap isi Nama Teknisi terlebih dahulu di bagian atas.");
             return;
           }
-          setSubmitting(true);
+
+          updateItem(item.uniqueKey, { isSending: true });
+
           try {
             const res = await fetch(GAS_URL, {
               method: "POST",
               body: JSON.stringify({
                 tanggal,
                 teknisi,
-                items: filteredAssets,
+                item: {
+                  id: item.id,
+                  asset: item.asset,
+                  lokasi: item.lokasi,
+                  type: item.type,
+                  status: item.status,
+                  catatan: item.catatan,
+                  fotoBase64: item.fotoBase64,
+                },
               }),
             });
+
             const result = await res.json();
             if (result.status === "success") {
-              alert(
-                `Sukses! ${filteredAssets.length} data checklist tersimpan ke Google Sheets.`,
-              );
-
-              // Reset status & catatan hanya untuk item yang baru saja dikirim
-              const submittedKeys = new Set(
-                filteredAssets.map((f) => f.uniqueKey),
-              );
-              setAssets((prev) =>
-                prev.map((item) =>
-                  submittedKeys.has(item.uniqueKey)
-                    ? { ...item, status: "Normal", catatan: "" }
-                    : item,
-                ),
-              );
+              updateItem(item.uniqueKey, {
+                isSending: false,
+                isSent: true,
+                catatan: "",
+                fotoBase64: "",
+              });
             } else {
               throw new Error(result.message);
             }
           } catch (err) {
-            alert("Gagal menyimpan data: " + err.message);
-          } finally {
-            setSubmitting(false);
+            alert(`Gagal mengirim ${item.asset}: ` + err.message);
+            updateItem(item.uniqueKey, { isSending: false });
           }
         };
 
         return (
-          <div className="min-h-screen pb-24">
+          <div className="min-h-screen pb-12">
             {/* Top Navbar */}
             <nav className="bg-white border-b border-slate-200 px-4 py-3.5 sticky top-0 z-10">
               <div className="max-w-5xl mx-auto flex items-center justify-between">
@@ -182,7 +208,7 @@
               </div>
             </nav>
 
-            <main className="max-w-5xl mx-auto px-4 pt-6 space-y-6">
+            <main className="max-w-5xl mx-auto px-4 pt-6 space-y-5">
               {GAS_URL.includes("PASTE_URL") && (
                 <div className="bg-amber-50 border border-amber-300 text-amber-800 p-4 rounded-xl text-sm">
                   <strong>Perhatian:</strong> Anda belum memasukkan URL Google
@@ -190,121 +216,92 @@
                 </div>
               )}
 
-              {/* Summary Cards */}
-              <div className="grid grid-cols-2 md:grid-cols-4 gap-3">
-                <div className="bg-white p-4 rounded-xl border border-slate-200 shadow-sm">
-                  <p className="text-xs text-slate-500 font-medium">
-                    Total Asset
-                  </p>
-                  <p className="text-2xl font-bold text-slate-800 mt-1">
-                    {summary.total}
-                  </p>
+              {/* Form Teknisi & Filter */}
+              <div className="bg-white p-4 rounded-xl border border-slate-200 shadow-sm grid grid-cols-1 sm:grid-cols-2 md:grid-cols-4 gap-3">
+                <div>
+                  <label className="block text-xs font-semibold text-slate-500 mb-1">
+                    Tanggal
+                  </label>
+                  <input
+                    type="date"
+                    value={tanggal}
+                    onChange={(e) => setTanggal(e.target.value)}
+                    className="w-full border border-slate-300 rounded-lg px-3 py-2 text-sm focus:outline-blue-500"
+                  />
                 </div>
-                <div className="bg-white p-4 rounded-xl border border-slate-200 shadow-sm">
-                  <p className="text-xs text-emerald-600 font-medium">Normal</p>
-                  <p className="text-2xl font-bold text-emerald-600 mt-1">
-                    {summary.normal}
-                  </p>
+                <div>
+                  <label className="block text-xs font-semibold text-slate-500 mb-1">
+                    Nama Teknisi *
+                  </label>
+                  <input
+                    type="text"
+                    placeholder="Contoh: Riyande"
+                    value={teknisi}
+                    onChange={(e) => setTeknisi(e.target.value)}
+                    className="w-full border border-slate-300 rounded-lg px-3 py-2 text-sm focus:outline-blue-500"
+                  />
                 </div>
-                <div className="bg-white p-4 rounded-xl border border-slate-200 shadow-sm">
-                  <p className="text-xs text-amber-600 font-medium">Warning</p>
-                  <p className="text-2xl font-bold text-amber-500 mt-1">
-                    {summary.warning}
-                  </p>
+                <div>
+                  <label className="block text-xs font-semibold text-slate-500 mb-1">
+                    Lokasi
+                  </label>
+                  <select
+                    value={selectedLokasi}
+                    onChange={(e) => setSelectedLokasi(e.target.value)}
+                    className="w-full border border-slate-300 rounded-lg px-3 py-2 text-sm bg-white"
+                  >
+                    {lokasiList.map((l) => (
+                      <option key={l} value={l}>
+                        {l}
+                      </option>
+                    ))}
+                  </select>
                 </div>
-                <div className="bg-white p-4 rounded-xl border border-slate-200 shadow-sm">
-                  <p className="text-xs text-rose-600 font-medium">
-                    Rusak / Abnormal
-                  </p>
-                  <p className="text-2xl font-bold text-rose-600 mt-1">
-                    {summary.rusak}
-                  </p>
+                <div>
+                  <label className="block text-xs font-semibold text-slate-500 mb-1">
+                    Type Asset
+                  </label>
+                  <select
+                    value={selectedType}
+                    onChange={(e) => setSelectedType(e.target.value)}
+                    className="w-full border border-slate-300 rounded-lg px-3 py-2 text-sm bg-white"
+                  >
+                    {typeList.map((t) => (
+                      <option key={t} value={t}>
+                        {t}
+                      </option>
+                    ))}
+                  </select>
                 </div>
               </div>
 
-              <form onSubmit={handleSubmit} className="space-y-5">
-                {/* Form Teknisi & Filter */}
-                <div className="bg-white p-4 rounded-xl border border-slate-200 shadow-sm grid grid-cols-1 sm:grid-cols-2 md:grid-cols-4 gap-3">
-                  <div>
-                    <label className="block text-xs font-semibold text-slate-500 mb-1">
-                      Tanggal
-                    </label>
-                    <input
-                      type="date"
-                      value={tanggal}
-                      onChange={(e) => setTanggal(e.target.value)}
-                      required
-                      className="w-full border border-slate-300 rounded-lg px-3 py-2 text-sm focus:outline-blue-500"
-                    />
-                  </div>
-                  <div>
-                    <label className="block text-xs font-semibold text-slate-500 mb-1">
-                      Nama Teknisi
-                    </label>
-                    <input
-                      type="text"
-                      placeholder="Contoh: Riyande"
-                      value={teknisi}
-                      onChange={(e) => setTeknisi(e.target.value)}
-                      required
-                      className="w-full border border-slate-300 rounded-lg px-3 py-2 text-sm focus:outline-blue-500"
-                    />
-                  </div>
-                  <div>
-                    <label className="block text-xs font-semibold text-slate-500 mb-1">
-                      Lokasi
-                    </label>
-                    <select
-                      value={selectedLokasi}
-                      onChange={(e) => setSelectedLokasi(e.target.value)}
-                      className="w-full border border-slate-300 rounded-lg px-3 py-2 text-sm bg-white"
-                    >
-                      {lokasiList.map((l) => (
-                        <option key={l} value={l}>
-                          {l}
-                        </option>
-                      ))}
-                    </select>
-                  </div>
-                  <div>
-                    <label className="block text-xs font-semibold text-slate-500 mb-1">
-                      Type Asset
-                    </label>
-                    <select
-                      value={selectedType}
-                      onChange={(e) => setSelectedType(e.target.value)}
-                      className="w-full border border-slate-300 rounded-lg px-3 py-2 text-sm bg-white"
-                    >
-                      {typeList.map((t) => (
-                        <option key={t} value={t}>
-                          {t}
-                        </option>
-                      ))}
-                    </select>
-                  </div>
+              {/* Search Bar */}
+              <input
+                type="text"
+                placeholder="Cari kode ID (PMP-BTN-...) atau nama asset..."
+                value={search}
+                onChange={(e) => setSearch(e.target.value)}
+                className="w-full bg-white border border-slate-300 rounded-xl px-4 py-2.5 text-sm shadow-sm focus:outline-blue-500"
+              />
+
+              {/* List Asset */}
+              {loading ? (
+                <div className="text-center py-12 text-slate-500 text-sm">
+                  Mengambil daftar asset dari Google Sheets...
                 </div>
-
-                {/* Search Bar */}
-                <input
-                  type="text"
-                  placeholder="Cari kode ID (PMP-BTN-...) atau nama asset..."
-                  value={search}
-                  onChange={(e) => setSearch(e.target.value)}
-                  className="w-full bg-white border border-slate-300 rounded-xl px-4 py-2.5 text-sm shadow-sm focus:outline-blue-500"
-                />
-
-                {/* List Asset */}
-                {loading ? (
-                  <div className="text-center py-12 text-slate-500 text-sm">
-                    Mengambil daftar asset dari Google Sheets...
-                  </div>
-                ) : (
-                  <div className="space-y-3">
-                    {filteredAssets.map((item) => (
-                      <div
-                        key={item.uniqueKey}
-                        className="bg-white p-4 rounded-xl border border-slate-200 shadow-sm flex flex-col md:flex-row md:items-center justify-between gap-4"
-                      >
+              ) : (
+                <div className="space-y-3">
+                  {filteredAssets.map((item) => (
+                    <div
+                      key={item.uniqueKey}
+                      className={`bg-white p-4 rounded-xl border shadow-sm transition ${
+                        item.isSent
+                          ? "border-emerald-300 bg-emerald-50/20"
+                          : "border-slate-200"
+                      }`}
+                    >
+                      <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-4">
+                        {/* Info Asset */}
                         <div>
                           <div className="flex flex-wrap items-center gap-1.5">
                             <span className="text-xs font-mono font-semibold bg-slate-100 text-slate-700 px-2 py-0.5 rounded">
@@ -316,20 +313,27 @@
                             <span className="text-xs font-medium bg-slate-100 text-slate-600 px-2 py-0.5 rounded">
                               {item.type}
                             </span>
+                            {item.isSent && (
+                              <span className="text-xs font-semibold bg-emerald-100 text-emerald-700 px-2 py-0.5 rounded">
+                                ✓ Terkirim
+                              </span>
+                            )}
                           </div>
                           <h3 className="font-semibold text-slate-900 mt-1.5">
                             {item.asset}
                           </h3>
                         </div>
 
-                        <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-2">
+                        {/* Kontrol Input & Tombol Kirim per Item */}
+                        <div className="flex flex-col sm:flex-row flex-wrap items-stretch sm:items-center gap-2">
+                          {/* Pilihan Status */}
                           <div className="grid grid-cols-3 rounded-lg overflow-hidden border border-slate-300 text-xs font-semibold">
                             {["Normal", "Warning", "Rusak"].map((st) => (
                               <button
                                 type="button"
                                 key={st}
                                 onClick={() =>
-                                  updateItem(item.uniqueKey, "status", st)
+                                  updateItem(item.uniqueKey, { status: st })
                                 }
                                 className={`px-3 py-2 transition ${
                                   item.status === st
@@ -346,42 +350,94 @@
                             ))}
                           </div>
 
+                          {/* Input Catatan */}
                           <input
                             type="text"
                             placeholder="Catatan / Parameter..."
                             value={item.catatan}
                             onChange={(e) =>
-                              updateItem(
-                                item.uniqueKey,
-                                "catatan",
-                                e.target.value,
-                              )
+                              updateItem(item.uniqueKey, {
+                                catatan: e.target.value,
+                              })
                             }
-                            className="border border-slate-300 rounded-lg px-3 py-1.5 text-sm sm:w-56"
+                            className="border border-slate-300 rounded-lg px-3 py-1.5 text-sm sm:w-44"
                           />
+
+                          {/* Upload / Kamera Foto */}
+                          <label className="cursor-pointer inline-flex items-center justify-center gap-1.5 border border-slate-300 hover:bg-slate-50 text-slate-700 text-xs font-semibold px-3 py-2 rounded-lg transition">
+                            <svg
+                              className="w-4 h-4 text-slate-500"
+                              fill="none"
+                              stroke="currentColor"
+                              viewBox="0 0 24 24"
+                            >
+                              <path
+                                strokeLinecap="round"
+                                strokeLinejoin="round"
+                                strokeWidth="2"
+                                d="M3 9a2 2 0 012-2h.93a2 2 0 001.664-.89l.812-1.22A2 2 0 0110.07 4h3.86a2 2 0 011.664.89l.812 1.22A2 2 0 0018.07 7H19a2 2 0 012 2v9a2 2 0 01-2 2H5a2 2 0 01-2-2V9z"
+                              />
+                              <path
+                                strokeLinecap="round"
+                                strokeLinejoin="round"
+                                strokeWidth="2"
+                                d="M15 13a3 3 0 11-6 0 3 3 0 016 0z"
+                              />
+                            </svg>
+                            <span>
+                              {item.fotoBase64 ? "Ganti Foto" : "Foto"}
+                            </span>
+                            <input
+                              type="file"
+                              accept="image/*"
+                              capture="environment"
+                              onChange={(e) =>
+                                handlePhotoChange(item.uniqueKey, e)
+                              }
+                              className="hidden"
+                            />
+                          </label>
+
+                          {/* Tombol Kirim Item */}
+                          <button
+                            type="button"
+                            disabled={item.isSending}
+                            onClick={() => handleSendItem(item)}
+                            className="bg-blue-600 hover:bg-blue-700 disabled:bg-slate-400 text-white text-xs font-semibold px-4 py-2 rounded-lg shadow-sm transition"
+                          >
+                            {item.isSending ? "Mengirim..." : "Kirim"}
+                          </button>
                         </div>
                       </div>
-                    ))}
-                  </div>
-                )}
 
-                {/* Floating Submit Button */}
-                <div className="fixed bottom-0 left-0 right-0 bg-white/90 backdrop-blur border-t border-slate-200 p-3 z-20">
-                  <div className="max-w-5xl mx-auto">
-                    <button
-                      type="submit"
-                      disabled={
-                        submitting || loading || filteredAssets.length === 0
-                      }
-                      className="w-full bg-blue-600 hover:bg-blue-700 disabled:bg-slate-400 text-white font-semibold py-3 rounded-xl shadow transition text-sm"
-                    >
-                      {submitting
-                        ? "Menyimpan ke Google Sheets..."
-                        : `Kirim Laporan Checklist (${filteredAssets.length} Asset)`}
-                    </button>
-                  </div>
+                      {/* Preview Foto jika sudah dipilih */}
+                      {item.fotoBase64 && (
+                        <div className="mt-3 pt-3 border-t border-slate-100 flex items-center gap-3">
+                          <img
+                            src={item.fotoBase64}
+                            alt="Preview"
+                            className="w-16 h-16 object-cover rounded-lg border border-slate-300"
+                          />
+                          <div className="text-xs text-slate-500">
+                            <p className="font-medium text-slate-700">
+                              Foto siap dikirim
+                            </p>
+                            <button
+                              type="button"
+                              onClick={() =>
+                                updateItem(item.uniqueKey, { fotoBase64: "" })
+                              }
+                              className="text-rose-600 hover:underline mt-0.5"
+                            >
+                              Hapus foto
+                            </button>
+                          </div>
+                        </div>
+                      )}
+                    </div>
+                  ))}
                 </div>
-              </form>
+              )}
             </main>
           </div>
         );
