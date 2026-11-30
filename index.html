@@ -49,8 +49,10 @@
               const json = await res.json();
               if (json.status === "success") {
                 setAssets(
-                  json.data.map((item) => ({
+                  json.data.map((item, idx) => ({
                     ...item,
+                    // Membuat uniqueKey internal agar tidak bentrok jika ada ID ganda di Sheet
+                    uniqueKey: `${item.id}-${item.lokasi}-${idx}`,
                     status: "Normal",
                     catatan: "",
                   })),
@@ -88,13 +90,12 @@
             const matchType =
               selectedType === "Semua" || item.type === selectedType;
             const matchSearch =
-              item.asset.toLowerCase().includes(search.toLowerCase()) ||
-              item.id.toLowerCase().includes(search.toLowerCase());
+              String(item.asset).toLowerCase().includes(search.toLowerCase()) ||
+              String(item.id).toLowerCase().includes(search.toLowerCase());
             return matchLokasi && matchType && matchSearch;
           });
         }, [assets, selectedLokasi, selectedType, search]);
 
-        // Ringkasan status real-time
         const summary = useMemo(() => {
           return {
             total: filteredAssets.length,
@@ -105,10 +106,11 @@
           };
         }, [filteredAssets]);
 
-        const updateItem = (id, field, value) => {
+        // Update berdasarkan uniqueKey, bukan item.id
+        const updateItem = (uniqueKey, field, value) => {
           setAssets((prev) =>
             prev.map((item) =>
-              item.id === id ? { ...item, [field]: value } : item,
+              item.uniqueKey === uniqueKey ? { ...item, [field]: value } : item,
             ),
           );
         };
@@ -133,6 +135,18 @@
             if (result.status === "success") {
               alert(
                 `Sukses! ${filteredAssets.length} data checklist tersimpan ke Google Sheets.`,
+              );
+
+              // Reset status & catatan hanya untuk item yang baru saja dikirim
+              const submittedKeys = new Set(
+                filteredAssets.map((f) => f.uniqueKey),
+              );
+              setAssets((prev) =>
+                prev.map((item) =>
+                  submittedKeys.has(item.uniqueKey)
+                    ? { ...item, status: "Normal", catatan: "" }
+                    : item,
+                ),
               );
             } else {
               throw new Error(result.message);
@@ -288,7 +302,7 @@
                   <div className="space-y-3">
                     {filteredAssets.map((item) => (
                       <div
-                        key={item.id}
+                        key={item.uniqueKey}
                         className="bg-white p-4 rounded-xl border border-slate-200 shadow-sm flex flex-col md:flex-row md:items-center justify-between gap-4"
                       >
                         <div>
@@ -315,7 +329,7 @@
                                 type="button"
                                 key={st}
                                 onClick={() =>
-                                  updateItem(item.id, "status", st)
+                                  updateItem(item.uniqueKey, "status", st)
                                 }
                                 className={`px-3 py-2 transition ${
                                   item.status === st
@@ -337,7 +351,11 @@
                             placeholder="Catatan / Parameter..."
                             value={item.catatan}
                             onChange={(e) =>
-                              updateItem(item.id, "catatan", e.target.value)
+                              updateItem(
+                                item.uniqueKey,
+                                "catatan",
+                                e.target.value,
+                              )
                             }
                             className="border border-slate-300 rounded-lg px-3 py-1.5 text-sm sm:w-56"
                           />
