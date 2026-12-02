@@ -21,7 +21,7 @@
     <script type="text/babel">
       // GANTI URL DI BAWAH INI DENGAN URL WEB APP GOOGLE APPS SCRIPT ANDA
       const GAS_URL =
-        "https://script.google.com/macros/s/AKfycbxhOzw7C64wncxKev977Px5FjU8ekFUkIwceXGQEis0mWKbXWp9kBNLjVXHGUJpDoXo/exec";
+        "https://script.google.com/macros/s/AKfycbyziCerQHTUUpahbKKSXRh_k7wuWrIqpIl_jWo-bDdbMcYFl688I6Qj6QmiwR_bNCXh/exec";
 
       const { useState, useEffect, useMemo, useCallback } = React;
 
@@ -49,11 +49,12 @@
       }
 
       function App() {
-        const [activePage, setActivePage] = useState("checker"); // 'checker' | 'tracker' | 'assets'
+        const [activePage, setActivePage] = useState("checker"); // 'checker' | 'tracker' | 'assets' | 'bom'
         const [sidebarOpen, setSidebarOpen] = useState(false);
 
         const [assets, setAssets] = useState([]);
         const [history, setHistory] = useState([]);
+        const [boms, setBoms] = useState([]);
         const [loading, setLoading] = useState(true);
 
         // State Page 1: Daily Checker
@@ -78,6 +79,13 @@
         const [modalOpen, setModalOpen] = useState(false);
         const [savingAsset, setSavingAsset] = useState(false);
         const [editingAsset, setEditingAsset] = useState(null);
+
+        // State Page 4: CRUD BOM
+        const [bomSearch, setBomSearch] = useState("");
+        const [bomAssetFilter, setBomAssetFilter] = useState("Semua");
+        const [bomModalOpen, setBomModalOpen] = useState(false);
+        const [savingBom, setSavingBom] = useState(false);
+        const [editingBom, setEditingBom] = useState(null);
 
         const loadAllData = useCallback(async () => {
           if (!GAS_URL || GAS_URL.includes("PASTE_URL")) {
@@ -105,6 +113,7 @@
                 })),
               );
               setHistory(json.history || []);
+              setBoms(json.boms || []);
             }
           } catch (err) {
             alert("Gagal memuat data dari Google Sheets.");
@@ -350,6 +359,134 @@
           }
         };
 
+        // --- LOGIC PAGE 4: CRUD BOM ---
+        const bomAssetOptions = useMemo(() => {
+          const uniqueMap = new Map();
+          assets.forEach((a) => {
+            if (!uniqueMap.has(a.id)) {
+              uniqueMap.set(a.id, `${a.id} — ${a.asset} (${a.lokasi})`);
+            }
+          });
+          boms.forEach((b) => {
+            if (b.idAsset && !uniqueMap.has(b.idAsset)) {
+              uniqueMap.set(b.idAsset, `${b.idAsset} — ${b.namaAsset}`);
+            }
+          });
+          return Array.from(uniqueMap.entries());
+        }, [assets, boms]);
+
+        const filteredBoms = useMemo(() => {
+          return boms.filter((b) => {
+            const matchAsset =
+              bomAssetFilter === "Semua" || b.idAsset === bomAssetFilter;
+            const matchQ =
+              String(b.idAsset)
+                .toLowerCase()
+                .includes(bomSearch.toLowerCase()) ||
+              String(b.namaAsset)
+                .toLowerCase()
+                .includes(bomSearch.toLowerCase()) ||
+              String(b.bom).toLowerCase().includes(bomSearch.toLowerCase()) ||
+              String(b.spesifikasi)
+                .toLowerCase()
+                .includes(bomSearch.toLowerCase());
+            return matchAsset && matchQ;
+          });
+        }, [boms, bomAssetFilter, bomSearch]);
+
+        const openCreateBomModal = () => {
+          const defaultAsset = assets[0] || { id: "", asset: "" };
+          setEditingBom({
+            isNew: true,
+            idAsset: defaultAsset.id,
+            namaAsset: defaultAsset.asset,
+            bom: "",
+            foto: "",
+            spesifikasi: "",
+            fungsi: "",
+            stok: "",
+          });
+          setBomModalOpen(true);
+        };
+
+        const openEditBomModal = (item) => {
+          setEditingBom({ ...item, isNew: false });
+          setBomModalOpen(true);
+        };
+
+        const handleBomAssetSelect = (selectedId) => {
+          const found = assets.find((a) => a.id === selectedId);
+          setEditingBom((prev) => ({
+            ...prev,
+            idAsset: selectedId,
+            namaAsset: found ? found.asset : prev.namaAsset,
+          }));
+        };
+
+        const handleBomPhoto = async (e) => {
+          const file = e.target.files?.[0];
+          if (!file) return;
+          const compressed = await compressImage(file);
+          setEditingBom((prev) => ({ ...prev, foto: compressed }));
+        };
+
+        const handleSaveBom = async (e) => {
+          e.preventDefault();
+          if (!editingBom.idAsset.trim() || !editingBom.bom.trim()) {
+            alert("ID Asset dan Nama Komponen BOM wajib diisi.");
+            return;
+          }
+          setSavingBom(true);
+          try {
+            const res = await fetch(GAS_URL, {
+              method: "POST",
+              body: JSON.stringify({
+                action: editingBom.isNew ? "create_bom" : "update_bom",
+                data: editingBom,
+              }),
+            });
+            const result = await res.json();
+            if (result.status === "success") {
+              setBomModalOpen(false);
+              await loadAllData();
+            } else {
+              throw new Error(result.message);
+            }
+          } catch (err) {
+            alert("Gagal menyimpan BOM: " + err.message);
+          } finally {
+            setSavingBom(false);
+          }
+        };
+
+        const handleDeleteBom = async (item) => {
+          if (
+            !confirm(
+              `Hapus item BOM "${item.bom}" untuk ${item.namaAsset} (${item.idAsset})?`,
+            )
+          )
+            return;
+          setLoading(true);
+          try {
+            const res = await fetch(GAS_URL, {
+              method: "POST",
+              body: JSON.stringify({
+                action: "delete_bom",
+                rowIndex: item.rowIndex,
+              }),
+            });
+            const result = await res.json();
+            if (result.status === "success") {
+              await loadAllData();
+            } else {
+              throw new Error(result.message);
+            }
+          } catch (err) {
+            alert("Gagal menghapus BOM: " + err.message);
+            setLoading(false);
+          }
+        };
+
         const navItems = [
           {
             id: "checker",
@@ -362,6 +499,7 @@
             desc: "Riwayat Checklist",
           },
           { id: "assets", label: "Master Assets", desc: "Kelola Data Asset" },
+          { id: "bom", label: "Master BOM", desc: "Sparepart & Spesifikasi" },
         ];
 
         return (
@@ -499,7 +637,6 @@
                     </p>
                   </div>
 
-                  {/* Filter & Teknisi */}
                   <div className="bg-white p-4 rounded-xl border border-slate-200 shadow-sm grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
                     <div>
                       <label className="block text-xs font-semibold text-slate-500 mb-1">
@@ -625,7 +762,6 @@
                             </div>
 
                             <div className="flex flex-col sm:flex-row flex-wrap items-stretch sm:items-center gap-2">
-                              {/* Pilihan Status */}
                               <div className="grid grid-cols-3 rounded-lg overflow-hidden border border-slate-300 text-xs font-semibold">
                                 {["Normal", "Warning", "Rusak"].map((st) => (
                                   <button
@@ -651,7 +787,6 @@
                                 ))}
                               </div>
 
-                              {/* Input Run Hour */}
                               <div className="relative sm:w-28">
                                 <input
                                   type="number"
@@ -670,7 +805,6 @@
                                 </span>
                               </div>
 
-                              {/* Input Catatan */}
                               <input
                                 type="text"
                                 placeholder="Catatan / Parameter..."
@@ -683,7 +817,6 @@
                                 className="border border-slate-300 rounded-lg px-3 py-1.5 text-sm sm:w-40"
                               />
 
-                              {/* Foto */}
                               <label className="cursor-pointer inline-flex items-center justify-center gap-1.5 border border-slate-300 hover:bg-slate-50 text-slate-700 text-xs font-semibold px-3 py-2 rounded-lg transition">
                                 <span>
                                   {item.fotoBase64 ? "Ganti Foto" : "📷 Foto"}
@@ -699,7 +832,6 @@
                                 />
                               </label>
 
-                              {/* Tombol Kirim */}
                               <button
                                 type="button"
                                 disabled={item.isSending}
@@ -753,7 +885,6 @@
                     </p>
                   </div>
 
-                  {/* KPI Cards */}
                   <div className="grid grid-cols-2 md:grid-cols-4 gap-3">
                     <div className="bg-white p-4 rounded-xl border border-slate-200 shadow-sm">
                       <p className="text-xs text-slate-500">Total Inspeksi</p>
@@ -781,7 +912,6 @@
                     </div>
                   </div>
 
-                  {/* Filter Tracker */}
                   <div className="bg-white p-4 rounded-xl border border-slate-200 shadow-sm grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-3">
                     <div>
                       <label className="block text-xs font-semibold text-slate-500 mb-1">
@@ -850,7 +980,6 @@
                     </div>
                   </div>
 
-                  {/* Tabel Riwayat */}
                   <div className="bg-white rounded-xl border border-slate-200 shadow-sm overflow-x-auto">
                     <table className="w-full text-left border-collapse text-sm">
                       <thead>
@@ -967,7 +1096,6 @@
                     </button>
                   </div>
 
-                  {/* Filter Master Asset */}
                   <div className="flex flex-col sm:flex-row gap-3">
                     <input
                       type="text"
@@ -989,7 +1117,6 @@
                     </select>
                   </div>
 
-                  {/* Tabel Master Asset */}
                   <div className="bg-white rounded-xl border border-slate-200 shadow-sm overflow-x-auto">
                     <table className="w-full text-left border-collapse text-sm">
                       <thead>
@@ -1095,9 +1222,176 @@
                   </div>
                 </div>
               )}
+
+              {/* ============================================================== */}
+              {/* PAGE 4: MASTER BOM (CRUD)                                      */}
+              {/* ============================================================== */}
+              {activePage === "bom" && (
+                <div className="space-y-5">
+                  <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                    <div>
+                      <h2 className="text-xl font-bold text-slate-900">
+                        Master Bill of Materials (BOM)
+                      </h2>
+                      <p className="text-xs text-slate-500">
+                        Kelola daftar komponen, spesifikasi, fungsi, dan stok
+                        sparepart dari sheet "BOM"
+                      </p>
+                    </div>
+                    <button
+                      onClick={openCreateBomModal}
+                      className="bg-blue-600 hover:bg-blue-700 text-white text-xs font-semibold px-4 py-2.5 rounded-xl shadow-sm transition"
+                    >
+                      + Tambah Item BOM
+                    </button>
+                  </div>
+
+                  {/* Filter BOM */}
+                  <div className="flex flex-col sm:flex-row gap-3">
+                    <input
+                      type="text"
+                      placeholder="Cari nama BOM, spesifikasi, atau ID Asset..."
+                      value={bomSearch}
+                      onChange={(e) => setBomSearch(e.target.value)}
+                      className="flex-1 bg-white border border-slate-300 rounded-xl px-4 py-2 text-sm shadow-sm"
+                    />
+                    <select
+                      value={bomAssetFilter}
+                      onChange={(e) => setBomAssetFilter(e.target.value)}
+                      className="bg-white border border-slate-300 rounded-xl px-4 py-2 text-sm shadow-sm sm:max-w-xs"
+                    >
+                      <option value="Semua">
+                        Semua Asset ({boms.length} Item)
+                      </option>
+                      {bomAssetOptions.map(([id, label]) => (
+                        <option key={id} value={id}>
+                          {label}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+
+                  {/* Tabel Master BOM */}
+                  <div className="bg-white rounded-xl border border-slate-200 shadow-sm overflow-x-auto">
+                    <table className="w-full text-left border-collapse text-sm">
+                      <thead>
+                        <tr className="bg-slate-50 border-b border-slate-200 text-xs uppercase text-slate-500">
+                          <th className="py-3 px-4">Asset</th>
+                          <th className="py-3 px-4">Komponen BOM</th>
+                          <th className="py-3 px-4">Spesifikasi</th>
+                          <th className="py-3 px-4">Fungsi</th>
+                          <th className="py-3 px-4">Stok</th>
+                          <th className="py-3 px-4">Foto</th>
+                          <th className="py-3 px-4 text-right">Aksi</th>
+                        </tr>
+                      </thead>
+                      <tbody className="divide-y divide-slate-100">
+                        {filteredBoms.length === 0 ? (
+                          <tr>
+                            <td
+                              colSpan="7"
+                              className="text-center py-8 text-slate-400 text-sm"
+                            >
+                              Belum ada data BOM yang sesuai filter.
+                            </td>
+                          </tr>
+                        ) : (
+                          filteredBoms.map((item, idx) => (
+                            <tr
+                              key={`${item.rowIndex}-${idx}`}
+                              className="hover:bg-slate-50/70"
+                            >
+                              <td className="py-3 px-4 whitespace-nowrap">
+                                <span className="text-xs font-mono font-semibold bg-slate-100 px-2 py-0.5 rounded text-slate-700">
+                                  {item.idAsset}
+                                </span>
+                                <div className="font-medium text-slate-800 mt-1 text-xs">
+                                  {item.namaAsset}
+                                </div>
+                              </td>
+                              <td className="py-3 px-4 font-semibold text-slate-900">
+                                {item.bom}
+                                {item.lastUpdate && (
+                                  <div className="text-[10px] font-normal text-slate-400 mt-0.5">
+                                    Upd: {item.lastUpdate}
+                                  </div>
+                                )}
+                              </td>
+                              <td className="py-3 px-4 text-xs text-slate-700 font-medium">
+                                {item.spesifikasi || "-"}
+                              </td>
+                              <td className="py-3 px-4 text-xs text-slate-600 max-w-xs">
+                                {item.fungsi || "-"}
+                              </td>
+                              <td className="py-3 px-4 whitespace-nowrap">
+                                {item.stok !== "" ? (
+                                  <span
+                                    className={`text-xs font-mono font-semibold px-2 py-0.5 rounded ${
+                                      Number(item.stok) === 0
+                                        ? "bg-rose-100 text-rose-700"
+                                        : "bg-emerald-50 text-emerald-700"
+                                    }`}
+                                  >
+                                    {item.stok}
+                                  </span>
+                                ) : (
+                                  <span className="text-xs text-slate-400">
+                                    -
+                                  </span>
+                                )}
+                              </td>
+                              <td className="py-3 px-4 whitespace-nowrap text-xs">
+                                {item.foto ? (
+                                  item.foto.startsWith("http") ? (
+                                    <a
+                                      href={item.foto}
+                                      target="_blank"
+                                      rel="noopener noreferrer"
+                                      className="text-blue-600 font-semibold hover:underline"
+                                    >
+                                      Lihat Foto ↗
+                                    </a>
+                                  ) : (
+                                    <span
+                                      className="text-slate-500 font-mono text-[11px]"
+                                      title={item.foto}
+                                    >
+                                      {item.foto.length > 20
+                                        ? item.foto.slice(0, 20) + "..."
+                                        : item.foto}
+                                    </span>
+                                  )
+                                ) : (
+                                  <span className="text-slate-400">-</span>
+                                )}
+                              </td>
+                              <td className="py-3 px-4 text-right whitespace-nowrap space-x-2">
+                                <button
+                                  onClick={() => openEditBomModal(item)}
+                                  className="text-xs font-semibold text-blue-600 hover:bg-blue-50 px-2.5 py-1.5 rounded-lg border border-blue-200 transition"
+                                >
+                                  Edit
+                                </button>
+                                <button
+                                  onClick={() => handleDeleteBom(item)}
+                                  className="text-xs font-semibold text-rose-600 hover:bg-rose-50 px-2.5 py-1.5 rounded-lg border border-rose-200 transition"
+                                >
+                                  Hapus
+                                </button>
+                              </td>
+                            </tr>
+                          ))
+                        )}
+                      </tbody>
+                    </table>
+                  </div>
+                </div>
+              )}
             </main>
 
-            {/* MODAL TAMBAH / EDIT ASSET */}
+            {/* ============================================================== */}
+            {/* MODAL TAMBAH / EDIT ASSET                                      */}
+            {/* ============================================================== */}
             {modalOpen && editingAsset && (
               <div className="fixed inset-0 bg-slate-900/50 z-50 flex items-center justify-center p-4">
                 <div className="bg-white rounded-2xl max-w-lg w-full p-6 shadow-xl max-h-[90vh] overflow-y-auto">
@@ -1304,6 +1598,198 @@
                         {savingAsset
                           ? "Menyimpan..."
                           : "Simpan ke Google Sheets"}
+                      </button>
+                    </div>
+                  </form>
+                </div>
+              </div>
+            )}
+
+            {/* ============================================================== */}
+            {/* MODAL TAMBAH / EDIT BOM                                        */}
+            {/* ============================================================== */}
+            {bomModalOpen && editingBom && (
+              <div className="fixed inset-0 bg-slate-900/50 z-50 flex items-center justify-center p-4">
+                <div className="bg-white rounded-2xl max-w-lg w-full p-6 shadow-xl max-h-[90vh] overflow-y-auto">
+                  <div className="flex items-center justify-between border-b border-slate-100 pb-3 mb-4">
+                    <h3 className="font-bold text-slate-900">
+                      {editingBom.isNew
+                        ? "Tambah Item BOM Baru"
+                        : `Edit BOM: ${editingBom.bom}`}
+                    </h3>
+                    <button
+                      onClick={() => setBomModalOpen(false)}
+                      className="text-slate-400 hover:text-slate-600"
+                    >
+                      ✕
+                    </button>
+                  </div>
+
+                  <form onSubmit={handleSaveBom} className="space-y-3 text-sm">
+                    <div>
+                      <label className="block text-xs font-semibold text-slate-600 mb-1">
+                        Pilih Asset *
+                      </label>
+                      <select
+                        value={editingBom.idAsset}
+                        onChange={(e) => handleBomAssetSelect(e.target.value)}
+                        className="w-full border border-slate-300 rounded-lg px-3 py-2 bg-white"
+                      >
+                        <option value="">-- Pilih ID Asset --</option>
+                        {bomAssetOptions.map(([id, label]) => (
+                          <option key={id} value={id}>
+                            {label}
+                          </option>
+                        ))}
+                      </select>
+                    </div>
+
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                      <div>
+                        <label className="block text-xs font-semibold text-slate-600 mb-1">
+                          ID Asset *
+                        </label>
+                        <input
+                          type="text"
+                          required
+                          value={editingBom.idAsset}
+                          onChange={(e) =>
+                            setEditingBom({
+                              ...editingBom,
+                              idAsset: e.target.value,
+                            })
+                          }
+                          className="w-full border border-slate-300 rounded-lg px-3 py-2 font-mono text-xs bg-slate-50"
+                        />
+                      </div>
+                      <div>
+                        <label className="block text-xs font-semibold text-slate-600 mb-1">
+                          Nama Asset *
+                        </label>
+                        <input
+                          type="text"
+                          required
+                          value={editingBom.namaAsset}
+                          onChange={(e) =>
+                            setEditingBom({
+                              ...editingBom,
+                              namaAsset: e.target.value,
+                            })
+                          }
+                          className="w-full border border-slate-300 rounded-lg px-3 py-2 text-xs bg-slate-50"
+                        />
+                      </div>
+                    </div>
+
+                    <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                      <div className="sm:col-span-2">
+                        <label className="block text-xs font-semibold text-slate-600 mb-1">
+                          Nama Komponen BOM *
+                        </label>
+                        <input
+                          type="text"
+                          required
+                          placeholder="Contoh: Bearing Motor / Mechseal"
+                          value={editingBom.bom}
+                          onChange={(e) =>
+                            setEditingBom({
+                              ...editingBom,
+                              bom: e.target.value,
+                            })
+                          }
+                          className="w-full border border-slate-300 rounded-lg px-3 py-2"
+                        />
+                      </div>
+                      <div>
+                        <label className="block text-xs font-semibold text-slate-600 mb-1">
+                          Stok
+                        </label>
+                        <input
+                          type="number"
+                          placeholder="Contoh: 2"
+                          value={editingBom.stok}
+                          onChange={(e) =>
+                            setEditingBom({
+                              ...editingBom,
+                              stok: e.target.value,
+                            })
+                          }
+                          className="w-full border border-slate-300 rounded-lg px-3 py-2 font-mono"
+                        />
+                      </div>
+                    </div>
+
+                    <div>
+                      <label className="block text-xs font-semibold text-slate-600 mb-1">
+                        Spesifikasi
+                      </label>
+                      <input
+                        type="text"
+                        placeholder="Contoh: 6208 ZZ SKF / Rubber F2 (FCL 100)"
+                        value={editingBom.spesifikasi}
+                        onChange={(e) =>
+                          setEditingBom({
+                            ...editingBom,
+                            spesifikasi: e.target.value,
+                          })
+                        }
+                        className="w-full border border-slate-300 rounded-lg px-3 py-2"
+                      />
+                    </div>
+
+                    <div>
+                      <label className="block text-xs font-semibold text-slate-600 mb-1">
+                        Fungsi
+                      </label>
+                      <textarea
+                        rows="2"
+                        placeholder="Contoh: Menopang, menjaga, mensejajarkan poros (shaft)"
+                        value={editingBom.fungsi}
+                        onChange={(e) =>
+                          setEditingBom({
+                            ...editingBom,
+                            fungsi: e.target.value,
+                          })
+                        }
+                        className="w-full border border-slate-300 rounded-lg px-3 py-2"
+                      />
+                    </div>
+
+                    <div>
+                      <label className="block text-xs font-semibold text-slate-600 mb-1">
+                        Foto Komponen
+                      </label>
+                      <input
+                        type="file"
+                        accept="image/*"
+                        onChange={handleBomPhoto}
+                        className="text-xs w-full border border-slate-200 rounded-lg p-1.5"
+                      />
+                      {editingBom.foto && (
+                        <p className="text-[11px] text-emerald-600 mt-1 truncate">
+                          ✓ Foto tersimpan (
+                          {editingBom.foto.startsWith("data:")
+                            ? "Siap upload ke Drive"
+                            : editingBom.foto}
+                          )
+                        </p>
+                      )}
+                    </div>
+
+                    <div className="flex justify-end gap-2 pt-4 border-t border-slate-100">
+                      <button
+                        type="button"
+                        onClick={() => setBomModalOpen(false)}
+                        className="px-4 py-2 rounded-lg border border-slate-300 text-xs font-semibold text-slate-600"
+                      >
+                        Batal
+                      </button>
+                      <button
+                        type="submit"
+                        disabled={savingBom}
+                        className="px-4 py-2 rounded-lg bg-blue-600 hover:bg-blue-700 text-white text-xs font-semibold"
+                      >
+                        {savingBom ? "Menyimpan..." : "Simpan BOM"}
                       </button>
                     </div>
                   </form>
