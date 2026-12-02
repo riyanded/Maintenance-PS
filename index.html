@@ -21,7 +21,7 @@
     <script type="text/babel">
       // GANTI URL DI BAWAH INI DENGAN URL WEB APP GOOGLE APPS SCRIPT ANDA
       const GAS_URL =
-        "https://script.google.com/macros/s/AKfycbyziCerQHTUUpahbKKSXRh_k7wuWrIqpIl_jWo-bDdbMcYFl688I6Qj6QmiwR_bNCXh/exec";
+        "https://script.google.com/macros/s/AKfycbzwArKoa-iWnE3JqVMn1rcO2g13mZETzAtmt3QybixunGzxb9tf_l0rGzxrvS0UJMpc/exec";
 
       const { useState, useEffect, useMemo, useCallback } = React;
 
@@ -49,7 +49,7 @@
       }
 
       function App() {
-        const [activePage, setActivePage] = useState("checker"); // 'checker' | 'tracker' | 'assets' | 'bom'
+        const [activePage, setActivePage] = useState("daily"); // 'daily' | 'tracker' | 'assets' | 'bom'
         const [sidebarOpen, setSidebarOpen] = useState(false);
 
         const [assets, setAssets] = useState([]);
@@ -57,7 +57,7 @@
         const [boms, setBoms] = useState([]);
         const [loading, setLoading] = useState(true);
 
-        // State Page 1: Daily Checker
+        // State Page 1: Daily Activity (Popout Modal)
         const [teknisi, setTeknisi] = useState("");
         const [tanggal, setTanggal] = useState(
           () => new Date().toISOString().split("T")[0],
@@ -65,6 +65,9 @@
         const [selectedLokasi, setSelectedLokasi] = useState("Semua");
         const [selectedType, setSelectedType] = useState("Semua");
         const [search, setSearch] = useState("");
+        const [dailyModalOpen, setDailyModalOpen] = useState(false);
+        const [editingDaily, setEditingDaily] = useState(null);
+        const [sendingDaily, setSendingDaily] = useState(false);
 
         // State Page 2: Tracker Daily Activity
         const [trkDateFrom, setTrkDateFrom] = useState("");
@@ -105,10 +108,6 @@
                   ...item,
                   uniqueKey: `${item.id}-${item.lokasi}-${idx}`,
                   status: item.lastStatus || "Normal",
-                  inputRunHour: item.runHour || "",
-                  catatan: "",
-                  fotoBase64: "",
-                  isSending: false,
                   isSent: false,
                 })),
               );
@@ -141,8 +140,8 @@
           [assets],
         );
 
-        // --- LOGIC PAGE 1: CHECKER ---
-        const filteredCheckerAssets = useMemo(() => {
+        // --- LOGIC PAGE 1: DAILY ACTIVITY (POPOUT) ---
+        const filteredDailyAssets = useMemo(() => {
           return assets.filter((item) => {
             const matchLokasi =
               selectedLokasi === "Semua" || item.lokasi === selectedLokasi;
@@ -155,80 +154,109 @@
           });
         }, [assets, selectedLokasi, selectedType, search]);
 
-        const updateCheckerItem = (uniqueKey, updates) => {
-          setAssets((prev) =>
-            prev.map((item) =>
-              item.uniqueKey === uniqueKey ? { ...item, ...updates } : item,
-            ),
-          );
+        const openDailyModal = (item) => {
+          setEditingDaily({
+            uniqueKey: item.uniqueKey,
+            id: item.id,
+            asset: item.asset,
+            lokasi: item.lokasi,
+            type: item.type,
+            status: item.status || "Normal",
+            runHour: item.runHour || "",
+            catatan: "",
+            foto1Base64: "",
+            foto2Base64: "",
+            tanggalInput: tanggal,
+            teknisiInput: teknisi,
+          });
+          setDailyModalOpen(true);
         };
 
-        const handleCheckerPhoto = async (uniqueKey, e) => {
+        const handleDailyModalPhoto = async (field, e) => {
           const file = e.target.files?.[0];
           if (!file) return;
-          const compressed = await compressImage(file);
-          updateCheckerItem(uniqueKey, { fotoBase64: compressed });
+          try {
+            const compressed = await compressImage(file);
+            setEditingDaily((prev) => ({ ...prev, [field]: compressed }));
+          } catch (err) {
+            alert("Gagal memproses foto.");
+          }
         };
 
-        const handleSendItem = async (item) => {
-          if (!teknisi.trim()) {
+        const handleSubmitDailyModal = async (e) => {
+          e.preventDefault();
+          if (!editingDaily.teknisiInput.trim()) {
             alert("Harap isi Nama Teknisi terlebih dahulu.");
             return;
           }
-          updateCheckerItem(item.uniqueKey, { isSending: true });
+          // Sinkronkan nama teknisi & tanggal ke form filter atas agar tidak perlu mengetik ulang untuk item berikutnya
+          setTeknisi(editingDaily.teknisiInput);
+          setTanggal(editingDaily.tanggalInput);
+
+          setSendingDaily(true);
           try {
             const res = await fetch(GAS_URL, {
               method: "POST",
               body: JSON.stringify({
                 action: "submit_checklist",
-                tanggal,
-                teknisi,
+                tanggal: editingDaily.tanggalInput,
+                teknisi: editingDaily.teknisiInput,
                 item: {
-                  id: item.id,
-                  asset: item.asset,
-                  lokasi: item.lokasi,
-                  type: item.type,
-                  runHour: item.inputRunHour,
-                  status: item.status,
-                  catatan: item.catatan,
-                  fotoBase64: item.fotoBase64,
+                  id: editingDaily.id,
+                  asset: editingDaily.asset,
+                  lokasi: editingDaily.lokasi,
+                  type: editingDaily.type,
+                  runHour: editingDaily.runHour,
+                  status: editingDaily.status,
+                  catatan: editingDaily.catatan,
+                  foto1Base64: editingDaily.foto1Base64,
+                  foto2Base64: editingDaily.foto2Base64,
                 },
               }),
             });
             const result = await res.json();
             if (result.status === "success") {
-              updateCheckerItem(item.uniqueKey, {
-                isSending: false,
-                isSent: true,
-                runHour: item.inputRunHour || item.runHour,
-                lastStatus: item.status,
-                lastCatatan: item.catatan,
-                lastTeknisi: teknisi,
-                catatan: "",
-                fotoBase64: "",
-              });
+              setAssets((prev) =>
+                prev.map((a) =>
+                  a.uniqueKey === editingDaily.uniqueKey
+                    ? {
+                        ...a,
+                        status: editingDaily.status,
+                        kondisi: editingDaily.status,
+                        runHour: editingDaily.runHour || a.runHour,
+                        lastStatus: editingDaily.status,
+                        lastCatatan: editingDaily.catatan,
+                        lastTeknisi: editingDaily.teknisiInput,
+                        isSent: true,
+                      }
+                    : a,
+                ),
+              );
               setHistory((prev) => [
                 {
                   timestamp: new Date().toLocaleString("id-ID"),
-                  tanggal,
-                  teknisi,
-                  id: item.id,
-                  asset: item.asset,
-                  lokasi: item.lokasi,
-                  type: item.type,
-                  runHour: item.inputRunHour,
-                  status: item.status,
-                  catatan: item.catatan,
-                  foto: result.fotoUrl !== "-" ? result.fotoUrl : "",
+                  tanggal: editingDaily.tanggalInput,
+                  teknisi: editingDaily.teknisiInput,
+                  id: editingDaily.id,
+                  asset: editingDaily.asset,
+                  lokasi: editingDaily.lokasi,
+                  type: editingDaily.type,
+                  runHour: editingDaily.runHour,
+                  status: editingDaily.status,
+                  catatan: editingDaily.catatan,
+                  foto1: result.foto1Url !== "-" ? result.foto1Url : "",
+                  foto2: result.foto2Url !== "-" ? result.foto2Url : "",
                 },
                 ...prev,
               ]);
+              setDailyModalOpen(false);
             } else {
               throw new Error(result.message);
             }
           } catch (err) {
-            alert("Gagal mengirim: " + err.message);
-            updateCheckerItem(item.uniqueKey, { isSending: false });
+            alert("Gagal mengirim Daily Activity: " + err.message);
+          } finally {
+            setSendingDaily(false);
           }
         };
 
@@ -489,14 +517,14 @@
 
         const navItems = [
           {
-            id: "checker",
-            label: "Daily Checker",
+            id: "daily",
+            label: "Daily Activity",
             desc: "Input Inspeksi Harian",
           },
           {
             id: "tracker",
             label: "Tracker Activity",
-            desc: "Riwayat Checklist",
+            desc: "Riwayat Daily Activity",
           },
           { id: "assets", label: "Master Assets", desc: "Kelola Data Asset" },
           { id: "bom", label: "Master BOM", desc: "Sparepart & Spesifikasi" },
@@ -623,24 +651,25 @@
               )}
 
               {/* ============================================================== */}
-              {/* PAGE 1: DAILY ACTIVITY CHECKER                                 */}
+              {/* PAGE 1: DAILY ACTIVITY (WITH POPOUT MODAL)                     */}
               {/* ============================================================== */}
-              {activePage === "checker" && (
+              {activePage === "daily" && (
                 <div className="space-y-5">
                   <div>
                     <h2 className="text-xl font-bold text-slate-900">
-                      Daily Activity Checker
+                      Daily Activity
                     </h2>
                     <p className="text-xs text-slate-500">
-                      Isi Run Hour, status kondisi, catatan, dan foto lalu klik
-                      Kirim pada masing-masing item.
+                      Klik tombol Update / Input pada item asset untuk mencatat
+                      kondisi, Run Hour, dan 2 foto dokumentasi.
                     </p>
                   </div>
 
+                  {/* Default Teknisi & Filter */}
                   <div className="bg-white p-4 rounded-xl border border-slate-200 shadow-sm grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
                     <div>
                       <label className="block text-xs font-semibold text-slate-500 mb-1">
-                        Tanggal
+                        Tanggal Default
                       </label>
                       <input
                         type="date"
@@ -651,7 +680,7 @@
                     </div>
                     <div>
                       <label className="block text-xs font-semibold text-slate-500 mb-1">
-                        Nama Teknisi *
+                        Nama Teknisi Default *
                       </label>
                       <input
                         type="text"
@@ -709,10 +738,10 @@
                     </div>
                   ) : (
                     <div className="space-y-3">
-                      {filteredCheckerAssets.map((item) => (
+                      {filteredDailyAssets.map((item) => (
                         <div
                           key={item.uniqueKey}
-                          className={`bg-white p-4 rounded-xl border shadow-sm transition ${
+                          className={`bg-white p-4 rounded-xl border shadow-sm transition flex flex-col sm:flex-row sm:items-center justify-between gap-4 ${
                             item.isSent
                               ? "border-emerald-300 bg-emerald-50/20"
                               : item.status === "Rusak"
@@ -722,147 +751,65 @@
                                   : "border-slate-200"
                           }`}
                         >
-                          <div className="flex flex-col xl:flex-row xl:items-center justify-between gap-4">
-                            <div>
-                              <div className="flex flex-wrap items-center gap-1.5">
-                                <span className="text-xs font-mono font-semibold bg-slate-100 text-slate-700 px-2 py-0.5 rounded">
-                                  {item.id}
+                          <div>
+                            <div className="flex flex-wrap items-center gap-1.5">
+                              <span className="text-xs font-mono font-semibold bg-slate-100 text-slate-700 px-2 py-0.5 rounded">
+                                {item.id}
+                              </span>
+                              <span className="text-xs font-medium bg-blue-50 text-blue-700 px-2 py-0.5 rounded">
+                                {item.lokasi}
+                              </span>
+                              <span className="text-xs font-medium bg-slate-100 text-slate-600 px-2 py-0.5 rounded">
+                                {item.type}
+                              </span>
+                              {item.runHour && (
+                                <span className="text-xs font-mono font-medium bg-indigo-50 text-indigo-700 px-2 py-0.5 rounded">
+                                  ⏱ {item.runHour} Hr
                                 </span>
-                                <span className="text-xs font-medium bg-blue-50 text-blue-700 px-2 py-0.5 rounded">
-                                  {item.lokasi}
+                              )}
+                              {item.isSent && (
+                                <span className="text-xs font-semibold bg-emerald-100 text-emerald-700 px-2 py-0.5 rounded">
+                                  ✓ Terkirim
                                 </span>
-                                <span className="text-xs font-medium bg-slate-100 text-slate-600 px-2 py-0.5 rounded">
-                                  {item.type}
-                                </span>
-                                {item.runHour && (
-                                  <span className="text-xs font-mono font-medium bg-indigo-50 text-indigo-700 px-2 py-0.5 rounded">
-                                    ⏱ {item.runHour} Jam
-                                  </span>
-                                )}
-                                {item.isSent && (
-                                  <span className="text-xs font-semibold bg-emerald-100 text-emerald-700 px-2 py-0.5 rounded">
-                                    ✓ Terkirim
-                                  </span>
-                                )}
-                              </div>
-                              <h3 className="font-semibold text-slate-900 mt-1.5">
-                                {item.asset}
-                              </h3>
-                              {(item.lastCatatan || item.lastTeknisi) && (
-                                <p className="text-xs text-slate-500 mt-1">
-                                  Update terakhir oleh{" "}
-                                  <span className="font-medium text-slate-700">
-                                    {item.lastTeknisi || "-"}
-                                  </span>
-                                  {item.lastCatatan
-                                    ? `: "${item.lastCatatan}"`
-                                    : ""}
-                                </p>
                               )}
                             </div>
-
-                            <div className="flex flex-col sm:flex-row flex-wrap items-stretch sm:items-center gap-2">
-                              <div className="grid grid-cols-3 rounded-lg overflow-hidden border border-slate-300 text-xs font-semibold">
-                                {["Normal", "Warning", "Rusak"].map((st) => (
-                                  <button
-                                    type="button"
-                                    key={st}
-                                    onClick={() =>
-                                      updateCheckerItem(item.uniqueKey, {
-                                        status: st,
-                                      })
-                                    }
-                                    className={`px-3 py-2 transition ${
-                                      item.status === st
-                                        ? st === "Normal"
-                                          ? "bg-emerald-600 text-white"
-                                          : st === "Warning"
-                                            ? "bg-amber-500 text-white"
-                                            : "bg-rose-600 text-white"
-                                        : "bg-white text-slate-600 hover:bg-slate-50"
-                                    }`}
-                                  >
-                                    {st}
-                                  </button>
-                                ))}
-                              </div>
-
-                              <div className="relative sm:w-28">
-                                <input
-                                  type="number"
-                                  step="any"
-                                  placeholder="Run Hour"
-                                  value={item.inputRunHour}
-                                  onChange={(e) =>
-                                    updateCheckerItem(item.uniqueKey, {
-                                      inputRunHour: e.target.value,
-                                    })
-                                  }
-                                  className="w-full border border-slate-300 rounded-lg pl-2.5 pr-7 py-1.5 text-sm font-mono"
-                                />
-                                <span className="absolute right-2.5 top-2 text-[11px] text-slate-400">
-                                  Hr
+                            <h3 className="font-semibold text-slate-900 mt-1.5">
+                              {item.asset}
+                            </h3>
+                            {(item.lastCatatan || item.lastTeknisi) && (
+                              <p className="text-xs text-slate-500 mt-1">
+                                Update terakhir oleh{" "}
+                                <span className="font-medium text-slate-700">
+                                  {item.lastTeknisi || "-"}
                                 </span>
-                              </div>
-
-                              <input
-                                type="text"
-                                placeholder="Catatan / Parameter..."
-                                value={item.catatan}
-                                onChange={(e) =>
-                                  updateCheckerItem(item.uniqueKey, {
-                                    catatan: e.target.value,
-                                  })
-                                }
-                                className="border border-slate-300 rounded-lg px-3 py-1.5 text-sm sm:w-40"
-                              />
-
-                              <label className="cursor-pointer inline-flex items-center justify-center gap-1.5 border border-slate-300 hover:bg-slate-50 text-slate-700 text-xs font-semibold px-3 py-2 rounded-lg transition">
-                                <span>
-                                  {item.fotoBase64 ? "Ganti Foto" : "📷 Foto"}
-                                </span>
-                                <input
-                                  type="file"
-                                  accept="image/*"
-                                  capture="environment"
-                                  onChange={(e) =>
-                                    handleCheckerPhoto(item.uniqueKey, e)
-                                  }
-                                  className="hidden"
-                                />
-                              </label>
-
-                              <button
-                                type="button"
-                                disabled={item.isSending}
-                                onClick={() => handleSendItem(item)}
-                                className="bg-blue-600 hover:bg-blue-700 disabled:bg-slate-400 text-white text-xs font-semibold px-4 py-2 rounded-lg shadow-sm transition"
-                              >
-                                {item.isSending ? "Mengirim..." : "Kirim"}
-                              </button>
-                            </div>
+                                {item.lastCatatan
+                                  ? `: "${item.lastCatatan}"`
+                                  : ""}
+                              </p>
+                            )}
                           </div>
 
-                          {item.fotoBase64 && (
-                            <div className="mt-3 pt-3 border-t border-slate-100 flex items-center gap-3">
-                              <img
-                                src={item.fotoBase64}
-                                alt="Preview"
-                                className="w-16 h-16 object-cover rounded-lg border"
-                              />
-                              <button
-                                type="button"
-                                onClick={() =>
-                                  updateCheckerItem(item.uniqueKey, {
-                                    fotoBase64: "",
-                                  })
-                                }
-                                className="text-xs text-rose-600 hover:underline"
-                              >
-                                Hapus foto
-                              </button>
-                            </div>
-                          )}
+                          <div className="flex items-center justify-between sm:justify-end gap-3">
+                            <span
+                              className={`text-xs font-semibold px-3 py-1.5 rounded-full ${
+                                item.status === "Normal"
+                                  ? "bg-emerald-100 text-emerald-700"
+                                  : item.status === "Warning"
+                                    ? "bg-amber-100 text-amber-700"
+                                    : "bg-rose-100 text-rose-700"
+                              }`}
+                            >
+                              {item.status}
+                            </span>
+
+                            <button
+                              type="button"
+                              onClick={() => openDailyModal(item)}
+                              className="bg-blue-600 hover:bg-blue-700 text-white text-xs font-semibold px-4 py-2 rounded-lg shadow-sm transition"
+                            >
+                              Input / Update
+                            </button>
+                          </div>
                         </div>
                       ))}
                     </div>
@@ -871,17 +818,17 @@
               )}
 
               {/* ============================================================== */}
-              {/* PAGE 2: TRACKER CHECKLIST HARIAN                               */}
+              {/* PAGE 2: TRACKER DAILY ACTIVITY                                 */}
               {/* ============================================================== */}
               {activePage === "tracker" && (
                 <div className="space-y-5">
                   <div>
                     <h2 className="text-xl font-bold text-slate-900">
-                      Tracker Checklist Harian
+                      Tracker Daily Activity
                     </h2>
                     <p className="text-xs text-slate-500">
-                      Log seluruh aktivitas maintenance dari sheet "Checklist
-                      Harian"
+                      Log seluruh aktivitas maintenance dari sheet "Daily
+                      Activity"
                     </p>
                   </div>
 
@@ -991,7 +938,7 @@
                           <th className="py-3 px-4">RunHour</th>
                           <th className="py-3 px-4">Status</th>
                           <th className="py-3 px-4">Catatan</th>
-                          <th className="py-3 px-4">Foto</th>
+                          <th className="py-3 px-4">Dokumentasi</th>
                         </tr>
                       </thead>
                       <tbody className="divide-y divide-slate-100">
@@ -1001,7 +948,7 @@
                               colSpan="8"
                               className="text-center py-8 text-slate-400 text-sm"
                             >
-                              Belum ada data checklist yang sesuai filter.
+                              Belum ada data daily activity yang sesuai filter.
                             </td>
                           </tr>
                         ) : (
@@ -1048,21 +995,32 @@
                               <td className="py-3 px-4 text-slate-600 max-w-xs">
                                 {row.catatan || "-"}
                               </td>
-                              <td className="py-3 px-4">
-                                {row.foto ? (
-                                  <a
-                                    href={row.foto}
-                                    target="_blank"
-                                    rel="noopener noreferrer"
-                                    className="text-xs font-semibold text-blue-600 hover:underline"
-                                  >
-                                    Lihat Foto ↗
-                                  </a>
-                                ) : (
-                                  <span className="text-xs text-slate-400">
-                                    -
-                                  </span>
-                                )}
+                              <td className="py-3 px-4 whitespace-nowrap">
+                                <div className="flex flex-col gap-1 text-xs">
+                                  {row.foto1 && (
+                                    <a
+                                      href={row.foto1}
+                                      target="_blank"
+                                      rel="noopener noreferrer"
+                                      className="text-blue-600 font-semibold hover:underline"
+                                    >
+                                      Foto 1 ↗
+                                    </a>
+                                  )}
+                                  {row.foto2 && (
+                                    <a
+                                      href={row.foto2}
+                                      target="_blank"
+                                      rel="noopener noreferrer"
+                                      className="text-blue-600 font-semibold hover:underline"
+                                    >
+                                      Foto 2 ↗
+                                    </a>
+                                  )}
+                                  {!row.foto1 && !row.foto2 && (
+                                    <span className="text-slate-400">-</span>
+                                  )}
+                                </div>
                               </td>
                             </tr>
                           ))
@@ -1246,7 +1204,6 @@
                     </button>
                   </div>
 
-                  {/* Filter BOM */}
                   <div className="flex flex-col sm:flex-row gap-3">
                     <input
                       type="text"
@@ -1271,7 +1228,6 @@
                     </select>
                   </div>
 
-                  {/* Tabel Master BOM */}
                   <div className="bg-white rounded-xl border border-slate-200 shadow-sm overflow-x-auto">
                     <table className="w-full text-left border-collapse text-sm">
                       <thead>
@@ -1388,6 +1344,260 @@
                 </div>
               )}
             </main>
+
+            {/* ============================================================== */}
+            {/* POPOUT MODAL: INPUT / UPDATE DAILY ACTIVITY (2 FOTO)           */}
+            {/* ============================================================== */}
+            {dailyModalOpen && editingDaily && (
+              <div className="fixed inset-0 bg-slate-900/50 z-50 flex items-center justify-center p-4">
+                <div className="bg-white rounded-2xl max-w-lg w-full p-6 shadow-xl max-h-[90vh] overflow-y-auto">
+                  <div className="flex items-center justify-between border-b border-slate-100 pb-3 mb-4">
+                    <h3 className="font-bold text-slate-900">
+                      Daily Activity: {editingDaily.id}
+                    </h3>
+                    <button
+                      onClick={() => setDailyModalOpen(false)}
+                      className="text-slate-400 hover:text-slate-600"
+                    >
+                      ✕
+                    </button>
+                  </div>
+
+                  <form
+                    onSubmit={handleSubmitDailyModal}
+                    className="space-y-3.5 text-sm"
+                  >
+                    {/* Info Asset (Read-only) */}
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                      <div>
+                        <label className="block text-xs font-semibold text-slate-600 mb-1">
+                          Nama Asset
+                        </label>
+                        <input
+                          type="text"
+                          readOnly
+                          value={editingDaily.asset}
+                          className="w-full border border-slate-200 bg-slate-50 text-slate-700 rounded-lg px-3 py-2 font-medium"
+                        />
+                      </div>
+                      <div>
+                        <label className="block text-xs font-semibold text-slate-600 mb-1">
+                          Lokasi & Type
+                        </label>
+                        <input
+                          type="text"
+                          readOnly
+                          value={`${editingDaily.lokasi} • ${editingDaily.type}`}
+                          className="w-full border border-slate-200 bg-slate-50 text-slate-700 rounded-lg px-3 py-2"
+                        />
+                      </div>
+                    </div>
+
+                    {/* Tanggal & Nama Teknisi */}
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                      <div>
+                        <label className="block text-xs font-semibold text-slate-600 mb-1">
+                          Tanggal *
+                        </label>
+                        <input
+                          type="date"
+                          required
+                          value={editingDaily.tanggalInput}
+                          onChange={(e) =>
+                            setEditingDaily({
+                              ...editingDaily,
+                              tanggalInput: e.target.value,
+                            })
+                          }
+                          className="w-full border border-slate-300 rounded-lg px-3 py-2"
+                        />
+                      </div>
+                      <div>
+                        <label className="block text-xs font-semibold text-slate-600 mb-1">
+                          Nama Teknisi *
+                        </label>
+                        <input
+                          type="text"
+                          required
+                          placeholder="Contoh: Danur Eka"
+                          value={editingDaily.teknisiInput}
+                          onChange={(e) =>
+                            setEditingDaily({
+                              ...editingDaily,
+                              teknisiInput: e.target.value,
+                            })
+                          }
+                          className="w-full border border-slate-300 rounded-lg px-3 py-2"
+                        />
+                      </div>
+                    </div>
+
+                    {/* Status & RunHour */}
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                      <div>
+                        <label className="block text-xs font-semibold text-slate-600 mb-1">
+                          Kondisi / Status *
+                        </label>
+                        <div className="grid grid-cols-3 rounded-lg overflow-hidden border border-slate-300 text-xs font-semibold">
+                          {["Normal", "Warning", "Rusak"].map((st) => (
+                            <button
+                              type="button"
+                              key={st}
+                              onClick={() =>
+                                setEditingDaily({ ...editingDaily, status: st })
+                              }
+                              className={`py-2.5 transition ${
+                                editingDaily.status === st
+                                  ? st === "Normal"
+                                    ? "bg-emerald-600 text-white"
+                                    : st === "Warning"
+                                      ? "bg-amber-500 text-white"
+                                      : "bg-rose-600 text-white"
+                                  : "bg-white text-slate-600 hover:bg-slate-50"
+                              }`}
+                            >
+                              {st}
+                            </button>
+                          ))}
+                        </div>
+                      </div>
+                      <div>
+                        <label className="block text-xs font-semibold text-slate-600 mb-1">
+                          RunHour (Jam)
+                        </label>
+                        <input
+                          type="number"
+                          step="any"
+                          placeholder="Contoh: 1250"
+                          value={editingDaily.runHour}
+                          onChange={(e) =>
+                            setEditingDaily({
+                              ...editingDaily,
+                              runHour: e.target.value,
+                            })
+                          }
+                          className="w-full border border-slate-300 rounded-lg px-3 py-2 font-mono"
+                        />
+                      </div>
+                    </div>
+
+                    {/* Catatan */}
+                    <div>
+                      <label className="block text-xs font-semibold text-slate-600 mb-1">
+                        Catatan / Parameter
+                      </label>
+                      <textarea
+                        rows="3"
+                        placeholder="Masukkan parameter (Ampere, Pressure, Suhu) atau temuan kondisi..."
+                        value={editingDaily.catatan}
+                        onChange={(e) =>
+                          setEditingDaily({
+                            ...editingDaily,
+                            catatan: e.target.value,
+                          })
+                        }
+                        className="w-full border border-slate-300 rounded-lg px-3 py-2"
+                      />
+                    </div>
+
+                    {/* Foto 1 & Foto 2 */}
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 pt-1">
+                      <div>
+                        <label className="block text-xs font-semibold text-slate-600 mb-1">
+                          Foto 1
+                        </label>
+                        <input
+                          type="file"
+                          accept="image/*"
+                          capture="environment"
+                          onChange={(e) =>
+                            handleDailyModalPhoto("foto1Base64", e)
+                          }
+                          className="text-xs w-full border border-slate-200 rounded-lg p-1.5"
+                        />
+                        {editingDaily.foto1Base64 && (
+                          <div className="mt-2 flex items-center gap-2">
+                            <img
+                              src={editingDaily.foto1Base64}
+                              alt="Foto 1"
+                              className="w-14 h-14 object-cover rounded-lg border"
+                            />
+                            <button
+                              type="button"
+                              onClick={() =>
+                                setEditingDaily({
+                                  ...editingDaily,
+                                  foto1Base64: "",
+                                })
+                              }
+                              className="text-xs text-rose-600 hover:underline"
+                            >
+                              Hapus
+                            </button>
+                          </div>
+                        )}
+                      </div>
+
+                      <div>
+                        <label className="block text-xs font-semibold text-slate-600 mb-1">
+                          Foto 2
+                        </label>
+                        <input
+                          type="file"
+                          accept="image/*"
+                          capture="environment"
+                          onChange={(e) =>
+                            handleDailyModalPhoto("foto2Base64", e)
+                          }
+                          className="text-xs w-full border border-slate-200 rounded-lg p-1.5"
+                        />
+                        {editingDaily.foto2Base64 && (
+                          <div className="mt-2 flex items-center gap-2">
+                            <img
+                              src={editingDaily.foto2Base64}
+                              alt="Foto 2"
+                              className="w-14 h-14 object-cover rounded-lg border"
+                            />
+                            <button
+                              type="button"
+                              onClick={() =>
+                                setEditingDaily({
+                                  ...editingDaily,
+                                  foto2Base64: "",
+                                })
+                              }
+                              className="text-xs text-rose-600 hover:underline"
+                            >
+                              Hapus
+                            </button>
+                          </div>
+                        )}
+                      </div>
+                    </div>
+
+                    {/* Tombol Batal & Simpan */}
+                    <div className="flex justify-end gap-2 pt-4 border-t border-slate-100">
+                      <button
+                        type="button"
+                        onClick={() => setDailyModalOpen(false)}
+                        className="px-4 py-2 rounded-lg border border-slate-300 text-xs font-semibold text-slate-600"
+                      >
+                        Batal
+                      </button>
+                      <button
+                        type="submit"
+                        disabled={sendingDaily}
+                        className="px-4 py-2 rounded-lg bg-blue-600 hover:bg-blue-700 disabled:bg-slate-400 text-white text-xs font-semibold"
+                      >
+                        {sendingDaily
+                          ? "Menyimpan..."
+                          : "Simpan ke Google Sheets"}
+                      </button>
+                    </div>
+                  </form>
+                </div>
+              </div>
+            )}
 
             {/* ============================================================== */}
             {/* MODAL TAMBAH / EDIT ASSET                                      */}
