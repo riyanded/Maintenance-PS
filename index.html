@@ -49,13 +49,13 @@
       }
 
       function parseLogTime(record) {
-        // Gunakan timestamp jika lengkap (yyyy-MM-dd HH:mm), atau fallback ke tanggal (yyyy-MM-dd)
-        if (record.timestamp && record.timestamp.includes(":")) {
-          const parsed = new Date(record.timestamp.replace(" ", "T"));
-          if (!isNaN(parsed.getTime())) return parsed.getTime();
-        }
+        // Prioritaskan kolom Tanggal kejadian aktual (yyyy-MM-dd) agar input susulan/backdate tetap akurat
         if (record.tanggal) {
           const parsed = new Date(`${record.tanggal}T08:00:00`);
+          if (!isNaN(parsed.getTime())) return parsed.getTime();
+        }
+        if (record.timestamp && record.timestamp.includes(":")) {
+          const parsed = new Date(record.timestamp.replace(" ", "T"));
           if (!isNaN(parsed.getTime())) return parsed.getTime();
         }
         return null;
