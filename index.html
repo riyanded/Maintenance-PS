@@ -21,7 +21,7 @@
     <script type="text/babel">
       // GANTI URL DI BAWAH INI DENGAN URL WEB APP GOOGLE APPS SCRIPT ANDA
       const GAS_URL =
-        "https://script.google.com/macros/s/AKfycbzwArKoa-iWnE3JqVMn1rcO2g13mZETzAtmt3QybixunGzxb9tf_l0rGzxrvS0UJMpc/exec";
+        "https://script.google.com/macros/s/AKfycbzwArKoa-iWnE3JqVMn1rcO2g13mZETzAtmt3QybixunGzxb9tf_l0rGzxrvS0UJMpc/execPASTE_URL_GOOGLE_APPS_SCRIPT_ANDA_DISINI";
 
       const { useState, useEffect, useMemo, useCallback } = React;
 
@@ -48,14 +48,32 @@
         });
       }
 
+      function parseLogTime(record) {
+        // Gunakan timestamp jika lengkap (yyyy-MM-dd HH:mm), atau fallback ke tanggal (yyyy-MM-dd)
+        if (record.timestamp && record.timestamp.includes(":")) {
+          const parsed = new Date(record.timestamp.replace(" ", "T"));
+          if (!isNaN(parsed.getTime())) return parsed.getTime();
+        }
+        if (record.tanggal) {
+          const parsed = new Date(`${record.tanggal}T08:00:00`);
+          if (!isNaN(parsed.getTime())) return parsed.getTime();
+        }
+        return null;
+      }
+
       function App() {
-        const [activePage, setActivePage] = useState("daily"); // 'daily' | 'tracker' | 'assets' | 'bom'
+        const [activePage, setActivePage] = useState("dashboard"); // 'dashboard' | 'daily' | 'tracker' | 'assets' | 'bom'
         const [sidebarOpen, setSidebarOpen] = useState(false);
 
         const [assets, setAssets] = useState([]);
         const [history, setHistory] = useState([]);
         const [boms, setBoms] = useState([]);
         const [loading, setLoading] = useState(true);
+
+        // State Page 0: Dashboard MTTR & MTBF
+        const [dashLokasi, setDashLokasi] = useState("Semua");
+        const [dashType, setDashType] = useState("Semua");
+        const [dashSearch, setDashSearch] = useState("");
 
         // State Page 1: Daily Activity (Popout Modal)
         const [teknisi, setTeknisi] = useState("");
@@ -140,6 +158,183 @@
           [assets],
         );
 
+        // --- LOGIC PAGE 0: DASHBOARD MTTR & MTBF ---
+        const reliabilityMetrics = useMemo(() => {
+          // Urutkan log secara kronologis (terlama ke terbaru) untuk melacak transisi Rusak -> Normal
+          const chronologicalLogs = [...history].reverse();
+
+          // Kelompokkan log berdasarkan key asset (id__lokasi)
+          const logsByAsset = {};
+          chronologicalLogs.forEach((log) => {
+            const key = `${log.id}__${log.lokasi}`;
+            if (!logsByAsset[key]) logsByAsset[key] = [];
+            logsByAsset[key].push(log);
+          });
+
+          const perAssetList = assets
+            .filter((a) => {
+              const matchLok =
+                dashLokasi === "Semua" || a.lokasi === dashLokasi;
+              const matchType = dashType === "Semua" || a.type === dashType;
+              const matchQ =
+                String(a.asset)
+                  .toLowerCase()
+                  .includes(dashSearch.toLowerCase()) ||
+                String(a.id).toLowerCase().includes(dashSearch.toLowerCase());
+              return matchLok && matchType && matchQ;
+            })
+            .map((asset) => {
+              const key = `${asset.id}__${asset.lokasi}`;
+              const logs = logsByAsset[key] || [];
+
+              let failureCount = 0;
+              let repairedCount = 0;
+              let totalRepairHours = 0;
+              let activeFailureStart = null;
+              let minRunHour = null;
+              let maxRunHour = null;
+
+              logs.forEach((entry) => {
+                const tMs = parseLogTime(entry);
+                const rh = parseFloat(entry.runHour);
+                if (!isNaN(rh)) {
+                  if (minRunHour === null || rh < minRunHour) minRunHour = rh;
+                  if (maxRunHour === null || rh > maxRunHour) maxRunHour = rh;
+                }
+
+                if (entry.status === "Rusak") {
+                  if (activeFailureStart === null) {
+                    failureCount += 1;
+                    activeFailureStart = tMs;
+                  }
+                } else if (
+                  entry.status === "Normal" &&
+                  activeFailureStart !== null
+                ) {
+                  if (tMs !== null && tMs >= activeFailureStart) {
+                    const diffHrs = Math.max(
+                      0.5,
+                      (tMs - activeFailureStart) / (1000 * 60 * 60),
+                    );
+                    totalRepairHours += diffHrs;
+                    repairedCount += 1;
+                  }
+                  activeFailureStart = null;
+                }
+              });
+
+              // Jika saat ini status master Rusak tapi belum ada log Rusak di history
+              if (asset.kondisi === "Rusak" && failureCount === 0) {
+                failureCount = 1;
+              }
+
+              // Total Uptime (prioritaskan RunHour dari Master Asset / selisih log)
+              const masterRh = parseFloat(asset.runHour);
+              let operatingHours = 0;
+              if (!isNaN(masterRh) && masterRh > 0) {
+                operatingHours = masterRh;
+              } else if (
+                maxRunHour !== null &&
+                minRunHour !== null &&
+                maxRunHour > minRunHour
+              ) {
+                operatingHours = maxRunHour - minRunHour;
+              } else if (logs.length > 1) {
+                const firstT = parseLogTime(logs[0]);
+                const lastT = parseLogTime(logs[logs.length - 1]);
+                if (firstT && lastT && lastT > firstT) {
+                  operatingHours = Math.max(
+                    1,
+                    (lastT - firstT) / (1000 * 60 * 60) - totalRepairHours,
+                  );
+                }
+              }
+
+              const mttr =
+                repairedCount > 0 ? totalRepairHours / repairedCount : 0;
+              const mtbf =
+                failureCount > 0
+                  ? operatingHours > 0
+                    ? operatingHours / failureCount
+                    : 0
+                  : operatingHours;
+
+              const availability =
+                mtbf > 0 || mttr > 0
+                  ? (mtbf / (mtbf + mttr)) * 100
+                  : asset.kondisi === "Rusak"
+                    ? 0
+                    : 100;
+
+              return {
+                ...asset,
+                failureCount,
+                repairedCount,
+                totalRepairHours,
+                operatingHours,
+                mttr,
+                mtbf,
+                availability,
+                isOngoingRepair:
+                  activeFailureStart !== null || asset.kondisi === "Rusak",
+              };
+            });
+
+          // Agregasi Global untuk kartu KPI atas
+          const totalFailures = perAssetList.reduce(
+            (sum, x) => sum + x.failureCount,
+            0,
+          );
+          const totalRepaired = perAssetList.reduce(
+            (sum, x) => sum + x.repairedCount,
+            0,
+          );
+          const sumRepairHours = perAssetList.reduce(
+            (sum, x) => sum + x.totalRepairHours,
+            0,
+          );
+          const sumOperatingHours = perAssetList.reduce(
+            (sum, x) => sum + x.operatingHours,
+            0,
+          );
+
+          const globalMttr =
+            totalRepaired > 0 ? sumRepairHours / totalRepaired : 0;
+          const globalMtbf =
+            totalFailures > 0
+              ? sumOperatingHours / totalFailures
+              : sumOperatingHours;
+          const globalAvailability =
+            globalMtbf > 0 || globalMttr > 0
+              ? (globalMtbf / (globalMtbf + globalMttr)) * 100
+              : 100;
+
+          // Urutkan tabel berdasarkan jumlah kerusakan terbanyak lalu kondisi Rusak/Warning
+          const sortedAssets = [...perAssetList].sort((a, b) => {
+            if (b.failureCount !== a.failureCount)
+              return b.failureCount - a.failureCount;
+            if (a.kondisi === "Rusak" && b.kondisi !== "Rusak") return -1;
+            if (b.kondisi === "Rusak" && a.kondisi !== "Rusak") return 1;
+            return b.operatingHours - a.operatingHours;
+          });
+
+          return {
+            totalAssets: perAssetList.length,
+            normalCount: perAssetList.filter((a) => a.kondisi === "Normal")
+              .length,
+            warningCount: perAssetList.filter((a) => a.kondisi === "Warning")
+              .length,
+            rusakCount: perAssetList.filter((a) => a.kondisi === "Rusak")
+              .length,
+            totalFailures,
+            totalRepaired,
+            globalMttr,
+            globalMtbf,
+            globalAvailability,
+            sortedAssets,
+          };
+        }, [assets, history, dashLokasi, dashType, dashSearch]);
+
         // --- LOGIC PAGE 1: DAILY ACTIVITY (POPOUT) ---
         const filteredDailyAssets = useMemo(() => {
           return assets.filter((item) => {
@@ -189,7 +384,6 @@
             alert("Harap isi Nama Teknisi terlebih dahulu.");
             return;
           }
-          // Sinkronkan nama teknisi & tanggal ke form filter atas agar tidak perlu mengetik ulang untuk item berikutnya
           setTeknisi(editingDaily.teknisiInput);
           setTanggal(editingDaily.tanggalInput);
 
@@ -232,9 +426,13 @@
                     : a,
                 ),
               );
+              const nowIso = new Date();
+              const pad = (n) => String(n).padStart(2, "0");
+              const formattedNow = `${nowIso.getFullYear()}-${pad(nowIso.getMonth() + 1)}-${pad(nowIso.getDate())} ${pad(nowIso.getHours())}:${pad(nowIso.getMinutes())}`;
+
               setHistory((prev) => [
                 {
-                  timestamp: new Date().toLocaleString("id-ID"),
+                  timestamp: formattedNow,
                   tanggal: editingDaily.tanggalInput,
                   teknisi: editingDaily.teknisiInput,
                   id: editingDaily.id,
@@ -517,6 +715,11 @@
 
         const navItems = [
           {
+            id: "dashboard",
+            label: "Dashboard KPI",
+            desc: "MTTR, MTBF & Availability",
+          },
+          {
             id: "daily",
             label: "Daily Activity",
             desc: "Input Inspeksi Harian",
@@ -651,6 +854,280 @@
               )}
 
               {/* ============================================================== */}
+              {/* PAGE 0: DASHBOARD RELIABILITY (MTTR & MTBF)                    */}
+              {/* ============================================================== */}
+              {activePage === "dashboard" && (
+                <div className="space-y-6">
+                  <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                    <div>
+                      <h2 className="text-xl font-bold text-slate-900">
+                        Dashboard Reliability (MTTR & MTBF)
+                      </h2>
+                      <p className="text-xs text-slate-500">
+                        Analisis keandalan mesin otomatis dari riwayat Daily
+                        Activity (transisi status Rusak → Normal) dan akumulasi
+                        Run Hour.
+                      </p>
+                    </div>
+                  </div>
+
+                  {/* Filter Dashboard */}
+                  <div className="bg-white p-4 rounded-xl border border-slate-200 shadow-sm grid grid-cols-1 sm:grid-cols-3 gap-3">
+                    <div>
+                      <label className="block text-xs font-semibold text-slate-500 mb-1">
+                        Lokasi
+                      </label>
+                      <select
+                        value={dashLokasi}
+                        onChange={(e) => setDashLokasi(e.target.value)}
+                        className="w-full border border-slate-300 rounded-lg px-3 py-2 text-sm bg-white"
+                      >
+                        {lokasiList.map((l) => (
+                          <option key={l} value={l}>
+                            {l}
+                          </option>
+                        ))}
+                      </select>
+                    </div>
+                    <div>
+                      <label className="block text-xs font-semibold text-slate-500 mb-1">
+                        Type Asset
+                      </label>
+                      <select
+                        value={dashType}
+                        onChange={(e) => setDashType(e.target.value)}
+                        className="w-full border border-slate-300 rounded-lg px-3 py-2 text-sm bg-white"
+                      >
+                        {typeList.map((t) => (
+                          <option key={t} value={t}>
+                            {t}
+                          </option>
+                        ))}
+                      </select>
+                    </div>
+                    <div>
+                      <label className="block text-xs font-semibold text-slate-500 mb-1">
+                        Cari Asset
+                      </label>
+                      <input
+                        type="text"
+                        placeholder="ID atau nama mesin..."
+                        value={dashSearch}
+                        onChange={(e) => setDashSearch(e.target.value)}
+                        className="w-full border border-slate-300 rounded-lg px-3 py-2 text-sm"
+                      />
+                    </div>
+                  </div>
+
+                  {/* KPI Cards: MTTR, MTBF, Availability, Total Kerusakan */}
+                  <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
+                    <div className="bg-white p-5 rounded-xl border border-slate-200 shadow-sm">
+                      <div className="flex items-center justify-between">
+                        <span className="text-xs font-semibold uppercase tracking-wide text-slate-500">
+                          Avg MTTR
+                        </span>
+                        <span className="text-[11px] font-medium bg-amber-50 text-amber-700 px-2 py-0.5 rounded">
+                          Repair Time
+                        </span>
+                      </div>
+                      <p className="text-2xl font-bold text-slate-900 mt-2 font-mono">
+                        {reliabilityMetrics.globalMttr > 0
+                          ? `${reliabilityMetrics.globalMttr.toFixed(1)} Jam`
+                          : "0 Jam"}
+                      </p>
+                      <p className="text-[11px] text-slate-400 mt-1">
+                        Rata-rata waktu perbaikan (
+                        {reliabilityMetrics.totalRepaired}x selesai)
+                      </p>
+                    </div>
+
+                    <div className="bg-white p-5 rounded-xl border border-slate-200 shadow-sm">
+                      <div className="flex items-center justify-between">
+                        <span className="text-xs font-semibold uppercase tracking-wide text-slate-500">
+                          Avg MTBF
+                        </span>
+                        <span className="text-[11px] font-medium bg-blue-50 text-blue-700 px-2 py-0.5 rounded">
+                          Reliability
+                        </span>
+                      </div>
+                      <p className="text-2xl font-bold text-blue-600 mt-2 font-mono">
+                        {reliabilityMetrics.globalMtbf > 0
+                          ? `${reliabilityMetrics.globalMtbf.toFixed(1)} Jam`
+                          : "-"}
+                      </p>
+                      <p className="text-[11px] text-slate-400 mt-1">
+                        Rata-rata waktu operasi antar kerusakan
+                      </p>
+                    </div>
+
+                    <div className="bg-white p-5 rounded-xl border border-slate-200 shadow-sm">
+                      <div className="flex items-center justify-between">
+                        <span className="text-xs font-semibold uppercase tracking-wide text-slate-500">
+                          Availability
+                        </span>
+                        <span className="text-[11px] font-medium bg-emerald-50 text-emerald-700 px-2 py-0.5 rounded">
+                          Uptime %
+                        </span>
+                      </div>
+                      <p className="text-2xl font-bold text-emerald-600 mt-2 font-mono">
+                        {reliabilityMetrics.globalAvailability.toFixed(1)}%
+                      </p>
+                      <div className="w-full bg-slate-100 h-1.5 rounded-full mt-2 overflow-hidden">
+                        <div
+                          className="bg-emerald-500 h-full rounded-full"
+                          style={{
+                            width: `${Math.min(100, Math.max(0, reliabilityMetrics.globalAvailability))}%`,
+                          }}
+                        />
+                      </div>
+                    </div>
+
+                    <div className="bg-white p-5 rounded-xl border border-slate-200 shadow-sm">
+                      <div className="flex items-center justify-between">
+                        <span className="text-xs font-semibold uppercase tracking-wide text-slate-500">
+                          Status Unit Saat Ini
+                        </span>
+                        <span className="text-[11px] font-medium bg-slate-100 text-slate-700 px-2 py-0.5 rounded">
+                          {reliabilityMetrics.totalAssets} Unit
+                        </span>
+                      </div>
+                      <div className="flex items-center gap-3 mt-3 text-xs font-semibold">
+                        <span className="text-emerald-600">
+                          ● {reliabilityMetrics.normalCount} Normal
+                        </span>
+                        <span className="text-amber-500">
+                          ● {reliabilityMetrics.warningCount} Warn
+                        </span>
+                        <span className="text-rose-600">
+                          ● {reliabilityMetrics.rusakCount} Rusak
+                        </span>
+                      </div>
+                      <p className="text-[11px] text-slate-400 mt-2">
+                        Total riwayat kerusakan:{" "}
+                        <strong className="text-slate-700">
+                          {reliabilityMetrics.totalFailures}x
+                        </strong>
+                      </p>
+                    </div>
+                  </div>
+
+                  {/* Tabel Detail MTTR & MTBF Per Asset */}
+                  <div className="bg-white rounded-xl border border-slate-200 shadow-sm overflow-x-auto">
+                    <div className="px-4 py-3.5 border-b border-slate-100 flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+                      <h3 className="font-bold text-slate-800 text-sm">
+                        Rincian MTTR, MTBF & Availability per Asset
+                      </h3>
+                      <span className="text-[11px] text-slate-400">
+                        *MTTR dihitung saat status berubah dari Rusak kembali ke
+                        Normal
+                      </span>
+                    </div>
+                    <table className="w-full text-left border-collapse text-sm">
+                      <thead>
+                        <tr className="bg-slate-50 border-b border-slate-200 text-xs uppercase text-slate-500">
+                          <th className="py-3 px-4">ID & Nama Asset</th>
+                          <th className="py-3 px-4">Lokasi</th>
+                          <th className="py-3 px-4">Total RunHour</th>
+                          <th className="py-3 px-4 text-center">Jml Rusak</th>
+                          <th className="py-3 px-4">MTTR</th>
+                          <th className="py-3 px-4">MTBF</th>
+                          <th className="py-3 px-4">Availability</th>
+                          <th className="py-3 px-4">Kondisi</th>
+                        </tr>
+                      </thead>
+                      <tbody className="divide-y divide-slate-100">
+                        {reliabilityMetrics.sortedAssets.map((item) => (
+                          <tr
+                            key={item.uniqueKey}
+                            className="hover:bg-slate-50/70"
+                          >
+                            <td className="py-3 px-4">
+                              <span className="text-xs font-mono font-semibold bg-slate-100 px-2 py-0.5 rounded text-slate-700">
+                                {item.id}
+                              </span>
+                              <div className="font-semibold text-slate-900 mt-1">
+                                {item.asset}
+                              </div>
+                            </td>
+                            <td className="py-3 px-4 text-xs text-slate-600">
+                              <div className="font-medium text-slate-800">
+                                {item.lokasi}
+                              </div>
+                              <div className="text-slate-400">{item.type}</div>
+                            </td>
+                            <td className="py-3 px-4 font-mono text-xs text-slate-700 whitespace-nowrap">
+                              {item.operatingHours > 0
+                                ? `${item.operatingHours.toFixed(1)} Hr`
+                                : "-"}
+                            </td>
+                            <td className="py-3 px-4 text-center font-mono text-xs font-semibold">
+                              {item.failureCount > 0 ? (
+                                <span className="bg-rose-50 text-rose-700 px-2 py-0.5 rounded">
+                                  {item.failureCount}x
+                                </span>
+                              ) : (
+                                <span className="text-slate-400">0x</span>
+                              )}
+                            </td>
+                            <td className="py-3 px-4 font-mono text-xs whitespace-nowrap">
+                              {item.mttr > 0 ? (
+                                <span className="font-semibold text-amber-700">
+                                  {item.mttr.toFixed(1)} Hr
+                                </span>
+                              ) : item.isOngoingRepair ? (
+                                <span className="text-[11px] text-rose-600 italic">
+                                  Dalam Perbaikan
+                                </span>
+                              ) : (
+                                <span className="text-slate-400">-</span>
+                              )}
+                            </td>
+                            <td className="py-3 px-4 font-mono text-xs whitespace-nowrap">
+                              {item.mtbf > 0 ? (
+                                <span className="font-semibold text-blue-700">
+                                  {item.mtbf.toFixed(1)} Hr
+                                </span>
+                              ) : (
+                                <span className="text-slate-400">-</span>
+                              )}
+                            </td>
+                            <td className="py-3 px-4 whitespace-nowrap">
+                              <div className="flex items-center gap-2">
+                                <span
+                                  className={`font-mono text-xs font-bold ${
+                                    item.availability >= 95
+                                      ? "text-emerald-600"
+                                      : item.availability >= 80
+                                        ? "text-amber-600"
+                                        : "text-rose-600"
+                                  }`}
+                                >
+                                  {item.availability.toFixed(1)}%
+                                </span>
+                              </div>
+                            </td>
+                            <td className="py-3 px-4 whitespace-nowrap">
+                              <span
+                                className={`text-xs font-semibold px-2.5 py-0.5 rounded-full ${
+                                  item.kondisi === "Normal"
+                                    ? "bg-emerald-100 text-emerald-700"
+                                    : item.kondisi === "Warning"
+                                      ? "bg-amber-100 text-amber-700"
+                                      : "bg-rose-100 text-rose-700"
+                                }`}
+                              >
+                                {item.kondisi}
+                              </span>
+                            </td>
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
+                  </div>
+                </div>
+              )}
+
+              {/* ============================================================== */}
               {/* PAGE 1: DAILY ACTIVITY (WITH POPOUT MODAL)                     */}
               {/* ============================================================== */}
               {activePage === "daily" && (
@@ -660,12 +1137,11 @@
                       Daily Activity
                     </h2>
                     <p className="text-xs text-slate-500">
-                      Klik tombol Update / Input pada item asset untuk mencatat
+                      Klik tombol Input / Update pada item asset untuk mencatat
                       kondisi, Run Hour, dan 2 foto dokumentasi.
                     </p>
                   </div>
 
-                  {/* Default Teknisi & Filter */}
                   <div className="bg-white p-4 rounded-xl border border-slate-200 shadow-sm grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
                     <div>
                       <label className="block text-xs font-semibold text-slate-500 mb-1">
@@ -1367,7 +1843,6 @@
                     onSubmit={handleSubmitDailyModal}
                     className="space-y-3.5 text-sm"
                   >
-                    {/* Info Asset (Read-only) */}
                     <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                       <div>
                         <label className="block text-xs font-semibold text-slate-600 mb-1">
@@ -1393,7 +1868,6 @@
                       </div>
                     </div>
 
-                    {/* Tanggal & Nama Teknisi */}
                     <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                       <div>
                         <label className="block text-xs font-semibold text-slate-600 mb-1">
@@ -1432,7 +1906,6 @@
                       </div>
                     </div>
 
-                    {/* Status & RunHour */}
                     <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                       <div>
                         <label className="block text-xs font-semibold text-slate-600 mb-1">
@@ -1481,7 +1954,6 @@
                       </div>
                     </div>
 
-                    {/* Catatan */}
                     <div>
                       <label className="block text-xs font-semibold text-slate-600 mb-1">
                         Catatan / Parameter
@@ -1500,7 +1972,6 @@
                       />
                     </div>
 
-                    {/* Foto 1 & Foto 2 */}
                     <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 pt-1">
                       <div>
                         <label className="block text-xs font-semibold text-slate-600 mb-1">
@@ -1575,7 +2046,6 @@
                       </div>
                     </div>
 
-                    {/* Tombol Batal & Simpan */}
                     <div className="flex justify-end gap-2 pt-4 border-t border-slate-100">
                       <button
                         type="button"
