@@ -21,7 +21,7 @@
     <script type="text/babel">
       // GANTI URL DI BAWAH INI DENGAN URL WEB APP GOOGLE APPS SCRIPT ANDA
       const GAS_URL =
-        "https://script.google.com/macros/s/AKfycbzwArKoa-iWnE3JqVMn1rcO2g13mZETzAtmt3QybixunGzxb9tf_l0rGzxrvS0UJMpc/exec";
+        "https://script.google.com/macros/s/AKfycbxmW6fwyp7NT0mCfcCxItxvKKVr6xteGCy6I2LHSw85rWBxc1sQywos5-8XoiYqLSzh/exec";
 
       const { useState, useEffect, useMemo, useCallback } = React;
 
@@ -49,7 +49,6 @@
       }
 
       function parseLogTime(record) {
-        // Prioritaskan kolom Tanggal kejadian aktual (yyyy-MM-dd) agar input susulan/backdate tetap akurat
         if (record.tanggal) {
           const parsed = new Date(`${record.tanggal}T08:00:00`);
           if (!isNaN(parsed.getTime())) return parsed.getTime();
@@ -61,21 +60,61 @@
         return null;
       }
 
+      function addDaysToDateStr(dateStr, days) {
+        if (!dateStr) return "";
+        const d = new Date(`${dateStr}T08:00:00`);
+        if (isNaN(d.getTime())) return "";
+        d.setDate(d.getDate() + Number(days || 0));
+        const pad = (n) => String(n).padStart(2, "0");
+        return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
+      }
+
+      function getScheduleStatus(nextDateStr) {
+        if (!nextDateStr)
+          return { label: "Belum Diatur", code: "none", diffDays: 999 };
+        const today = new Date();
+        today.setHours(0, 0, 0, 0);
+        const target = new Date(`${nextDateStr}T00:00:00`);
+        if (isNaN(target.getTime()))
+          return { label: "Invalid", code: "none", diffDays: 999 };
+        const diffDays = Math.round((target - today) / (1000 * 60 * 60 * 24));
+        if (diffDays < 0)
+          return {
+            label: `Terlewat ${Math.abs(diffDays)} hari`,
+            code: "overdue",
+            diffDays,
+          };
+        if (diffDays === 0)
+          return { label: "Hari Ini", code: "due_soon", diffDays };
+        if (diffDays <= 7)
+          return { label: `${diffDays} hari lagi`, code: "due_soon", diffDays };
+        return { label: `${diffDays} hari lagi`, code: "scheduled", diffDays };
+      }
+
       function App() {
-        const [activePage, setActivePage] = useState("dashboard"); // 'dashboard' | 'daily' | 'tracker' | 'assets' | 'bom'
+        const [activePage, setActivePage] = useState("dashboard");
         const [sidebarOpen, setSidebarOpen] = useState(false);
 
         const [assets, setAssets] = useState([]);
         const [history, setHistory] = useState([]);
         const [boms, setBoms] = useState([]);
+        const [schedules, setSchedules] = useState([]);
         const [loading, setLoading] = useState(true);
 
-        // State Page 0: Dashboard MTTR & MTBF
+        // State Dashboard KPI
         const [dashLokasi, setDashLokasi] = useState("Semua");
         const [dashType, setDashType] = useState("Semua");
         const [dashSearch, setDashSearch] = useState("");
 
-        // State Page 1: Daily Activity (Popout Modal)
+        // State Schedule Maintenance
+        const [schLokasiFilter, setSchLokasiFilter] = useState("Semua");
+        const [schStatusFilter, setSchStatusFilter] = useState("Semua");
+        const [schSearch, setSchSearch] = useState("");
+        const [schModalOpen, setSchModalOpen] = useState(false);
+        const [savingSch, setSavingSch] = useState(false);
+        const [editingSch, setEditingSch] = useState(null);
+
+        // State Daily Activity
         const [teknisi, setTeknisi] = useState("");
         const [tanggal, setTanggal] = useState(
           () => new Date().toISOString().split("T")[0],
@@ -87,21 +126,21 @@
         const [editingDaily, setEditingDaily] = useState(null);
         const [sendingDaily, setSendingDaily] = useState(false);
 
-        // State Page 2: Tracker Daily Activity
+        // State Tracker Activity
         const [trkDateFrom, setTrkDateFrom] = useState("");
         const [trkDateTo, setTrkDateTo] = useState("");
         const [trkLokasi, setTrkLokasi] = useState("Semua");
         const [trkStatus, setTrkStatus] = useState("Semua");
         const [trkSearch, setTrkSearch] = useState("");
 
-        // State Page 3: CRUD Asset
+        // State Master Assets
         const [assetSearch, setAssetSearch] = useState("");
         const [assetLokasiFilter, setAssetLokasiFilter] = useState("Semua");
         const [modalOpen, setModalOpen] = useState(false);
         const [savingAsset, setSavingAsset] = useState(false);
         const [editingAsset, setEditingAsset] = useState(null);
 
-        // State Page 4: CRUD BOM
+        // State Master BOM
         const [bomSearch, setBomSearch] = useState("");
         const [bomAssetFilter, setBomAssetFilter] = useState("Semua");
         const [bomModalOpen, setBomModalOpen] = useState(false);
@@ -131,6 +170,7 @@
               );
               setHistory(json.history || []);
               setBoms(json.boms || []);
+              setSchedules(json.schedules || []);
             }
           } catch (err) {
             alert("Gagal memuat data dari Google Sheets.");
@@ -158,12 +198,15 @@
           [assets],
         );
 
-        // --- LOGIC PAGE 0: DASHBOARD MTTR & MTBF ---
+        // --- LOGIC DASHBOARD MTTR & MTBF ---
         const reliabilityMetrics = useMemo(() => {
-          // Urutkan log secara kronologis (terlama ke terbaru) untuk melacak transisi Rusak -> Normal
-          const chronologicalLogs = [...history].reverse();
+          const chronologicalLogs = [...history].sort((a, b) => {
+            const ta = parseLogTime(a) || 0;
+            const tb = parseLogTime(b) || 0;
+            if (ta !== tb) return ta - tb;
+            return (a.rowIndex || 0) - (b.rowIndex || 0);
+          });
 
-          // Kelompokkan log berdasarkan key asset (id__lokasi)
           const logsByAsset = {};
           chronologicalLogs.forEach((log) => {
             const key = `${log.id}__${log.lokasi}`;
@@ -213,7 +256,7 @@
                 ) {
                   if (tMs !== null && tMs >= activeFailureStart) {
                     const diffHrs = Math.max(
-                      0.5,
+                      1,
                       (tMs - activeFailureStart) / (1000 * 60 * 60),
                     );
                     totalRepairHours += diffHrs;
@@ -223,12 +266,10 @@
                 }
               });
 
-              // Jika saat ini status master Rusak tapi belum ada log Rusak di history
               if (asset.kondisi === "Rusak" && failureCount === 0) {
                 failureCount = 1;
               }
 
-              // Total Uptime (prioritaskan RunHour dari Master Asset / selisih log)
               const masterRh = parseFloat(asset.runHour);
               let operatingHours = 0;
               if (!isNaN(masterRh) && masterRh > 0) {
@@ -280,7 +321,6 @@
               };
             });
 
-          // Agregasi Global untuk kartu KPI atas
           const totalFailures = perAssetList.reduce(
             (sum, x) => sum + x.failureCount,
             0,
@@ -309,7 +349,6 @@
               ? (globalMtbf / (globalMtbf + globalMttr)) * 100
               : 100;
 
-          // Urutkan tabel berdasarkan jumlah kerusakan terbanyak lalu kondisi Rusak/Warning
           const sortedAssets = [...perAssetList].sort((a, b) => {
             if (b.failureCount !== a.failureCount)
               return b.failureCount - a.failureCount;
@@ -335,7 +374,186 @@
           };
         }, [assets, history, dashLokasi, dashType, dashSearch]);
 
-        // --- LOGIC PAGE 1: DAILY ACTIVITY (POPOUT) ---
+        // --- LOGIC SCHEDULE MAINTENANCE ---
+        const enrichedSchedules = useMemo(() => {
+          return schedules
+            .map((s) => ({
+              ...s,
+              statusInfo: getScheduleStatus(s.nextDate),
+            }))
+            .sort((a, b) => a.statusInfo.diffDays - b.statusInfo.diffDays);
+        }, [schedules]);
+
+        const filteredSchedules = useMemo(() => {
+          return enrichedSchedules.filter((s) => {
+            const matchLok =
+              schLokasiFilter === "Semua" || s.lokasi === schLokasiFilter;
+            const matchSt =
+              schStatusFilter === "Semua" ||
+              s.statusInfo.code === schStatusFilter;
+            const matchQ =
+              String(s.idAsset)
+                .toLowerCase()
+                .includes(schSearch.toLowerCase()) ||
+              String(s.namaAsset)
+                .toLowerCase()
+                .includes(schSearch.toLowerCase()) ||
+              String(s.pekerjaan)
+                .toLowerCase()
+                .includes(schSearch.toLowerCase()) ||
+              String(s.pic).toLowerCase().includes(schSearch.toLowerCase());
+            return matchLok && matchSt && matchQ;
+          });
+        }, [enrichedSchedules, schLokasiFilter, schStatusFilter, schSearch]);
+
+        const scheduleStats = useMemo(() => {
+          return {
+            total: enrichedSchedules.length,
+            overdue: enrichedSchedules.filter(
+              (s) => s.statusInfo.code === "overdue",
+            ).length,
+            dueSoon: enrichedSchedules.filter(
+              (s) => s.statusInfo.code === "due_soon",
+            ).length,
+            scheduled: enrichedSchedules.filter(
+              (s) => s.statusInfo.code === "scheduled",
+            ).length,
+          };
+        }, [enrichedSchedules]);
+
+        const openCreateScheduleModal = () => {
+          const defaultAsset = assets[0] || { id: "", asset: "", lokasi: "" };
+          const todayStr = new Date().toISOString().split("T")[0];
+          setEditingSch({
+            isNew: true,
+            idAsset: defaultAsset.id,
+            namaAsset: defaultAsset.asset,
+            lokasi: defaultAsset.lokasi,
+            pekerjaan: "",
+            intervalHari: 30,
+            lastDate: todayStr,
+            nextDate: addDaysToDateStr(todayStr, 30),
+            pic: teknisi || "",
+            catatan: "",
+          });
+          setSchModalOpen(true);
+        };
+
+        const openEditScheduleModal = (item) => {
+          setEditingSch({ ...item, isNew: false });
+          setSchModalOpen(true);
+        };
+
+        const handleScheduleAssetSelect = (uniqueKey) => {
+          const found = assets.find((a) => a.uniqueKey === uniqueKey);
+          if (!found) return;
+          setEditingSch((prev) => ({
+            ...prev,
+            idAsset: found.id,
+            namaAsset: found.asset,
+            lokasi: found.lokasi,
+          }));
+        };
+
+        const handleSaveSchedule = async (e) => {
+          e.preventDefault();
+          if (
+            !editingSch.idAsset.trim() ||
+            !editingSch.pekerjaan.trim() ||
+            !editingSch.nextDate
+          ) {
+            alert("Asset, Jenis Pekerjaan, dan Jadwal Berikutnya wajib diisi.");
+            return;
+          }
+          setSavingSch(true);
+          try {
+            const res = await fetch(GAS_URL, {
+              method: "POST",
+              body: JSON.stringify({
+                action: editingSch.isNew
+                  ? "create_schedule"
+                  : "update_schedule",
+                data: editingSch,
+              }),
+            });
+            const result = await res.json();
+            if (result.status === "success") {
+              setSchModalOpen(false);
+              await loadAllData();
+            } else {
+              throw new Error(result.message);
+            }
+          } catch (err) {
+            alert("Gagal menyimpan jadwal: " + err.message);
+          } finally {
+            setSavingSch(false);
+          }
+        };
+
+        const handleCompleteSchedule = async (item) => {
+          const todayStr = new Date().toISOString().split("T")[0];
+          const nextStr = addDaysToDateStr(todayStr, item.intervalHari || 30);
+          if (
+            !confirm(
+              `Tandai selesai "${item.pekerjaan}" untuk ${item.namaAsset} hari ini (${todayStr})?\nJadwal berikutnya otomatis diatur ke ${nextStr}.`,
+            )
+          )
+            return;
+
+          setLoading(true);
+          try {
+            const res = await fetch(GAS_URL, {
+              method: "POST",
+              body: JSON.stringify({
+                action: "update_schedule",
+                data: {
+                  ...item,
+                  lastDate: todayStr,
+                  nextDate: nextStr,
+                },
+              }),
+            });
+            const result = await res.json();
+            if (result.status === "success") {
+              await loadAllData();
+            } else {
+              throw new Error(result.message);
+            }
+          } catch (err) {
+            alert("Gagal memperbarui jadwal: " + err.message);
+            setLoading(false);
+          }
+        };
+
+        const handleDeleteSchedule = async (item) => {
+          if (
+            !confirm(
+              `Hapus jadwal "${item.pekerjaan}" untuk ${item.namaAsset}?`,
+            )
+          )
+            return;
+          setLoading(true);
+          try {
+            const res = await fetch(GAS_URL, {
+              method: "POST",
+              body: JSON.stringify({
+                action: "delete_schedule",
+                rowIndex: item.rowIndex,
+              }),
+            });
+            const result = await res.json();
+            if (result.status === "success") {
+              await loadAllData();
+            } else {
+              throw new Error(result.message);
+            }
+          } catch (err) {
+            alert("Gagal menghapus jadwal: " + err.message);
+            setLoading(false);
+          }
+        };
+
+        // --- LOGIC DAILY ACTIVITY ---
         const filteredDailyAssets = useMemo(() => {
           return assets.filter((item) => {
             const matchLokasi =
@@ -458,7 +676,7 @@
           }
         };
 
-        // --- LOGIC PAGE 2: TRACKER ---
+        // --- LOGIC TRACKER ---
         const filteredHistory = useMemo(() => {
           return history.filter((h) => {
             const matchLokasi = trkLokasi === "Semua" || h.lokasi === trkLokasi;
@@ -485,7 +703,7 @@
           };
         }, [filteredHistory]);
 
-        // --- LOGIC PAGE 3: CRUD ASSET ---
+        // --- LOGIC MASTER ASSET ---
         const filteredMasterAssets = useMemo(() => {
           return assets.filter((a) => {
             const matchLok =
@@ -585,7 +803,7 @@
           }
         };
 
-        // --- LOGIC PAGE 4: CRUD BOM ---
+        // --- LOGIC MASTER BOM ---
         const bomAssetOptions = useMemo(() => {
           const uniqueMap = new Map();
           assets.forEach((a) => {
@@ -720,6 +938,12 @@
             desc: "MTTR, MTBF & Availability",
           },
           {
+            id: "schedule",
+            label: "Schedule Maintenance",
+            desc: "Jadwal Preventive Unit",
+            badge: scheduleStats.overdue,
+          },
+          {
             id: "daily",
             label: "Daily Activity",
             desc: "Input Inspeksi Harian",
@@ -809,20 +1033,27 @@
                           setActivePage(nav.id);
                           setSidebarOpen(false);
                         }}
-                        className={`w-full text-left px-3.5 py-2.5 rounded-xl transition flex flex-col ${
+                        className={`w-full text-left px-3.5 py-2.5 rounded-xl transition flex items-center justify-between ${
                           active
                             ? "bg-blue-50 text-blue-700 border border-blue-100"
                             : "text-slate-600 hover:bg-slate-50"
                         }`}
                       >
-                        <span
-                          className={`text-sm font-semibold ${active ? "text-blue-700" : "text-slate-800"}`}
-                        >
-                          {nav.label}
-                        </span>
-                        <span className="text-[11px] text-slate-400">
-                          {nav.desc}
-                        </span>
+                        <div className="flex flex-col">
+                          <span
+                            className={`text-sm font-semibold ${active ? "text-blue-700" : "text-slate-800"}`}
+                          >
+                            {nav.label}
+                          </span>
+                          <span className="text-[11px] text-slate-400">
+                            {nav.desc}
+                          </span>
+                        </div>
+                        {nav.badge > 0 && (
+                          <span className="text-[10px] font-bold bg-rose-600 text-white px-1.5 py-0.5 rounded-full">
+                            {nav.badge}
+                          </span>
+                        )}
                       </button>
                     );
                   })}
@@ -853,25 +1084,20 @@
                 </div>
               )}
 
-              {/* ============================================================== */}
-              {/* PAGE 0: DASHBOARD RELIABILITY (MTTR & MTBF)                    */}
-              {/* ============================================================== */}
+              {/* PAGE: DASHBOARD KPI */}
               {activePage === "dashboard" && (
                 <div className="space-y-6">
-                  <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-                    <div>
-                      <h2 className="text-xl font-bold text-slate-900">
-                        Dashboard Reliability (MTTR & MTBF)
-                      </h2>
-                      <p className="text-xs text-slate-500">
-                        Analisis keandalan mesin otomatis dari riwayat Daily
-                        Activity (transisi status Rusak → Normal) dan akumulasi
-                        Run Hour.
-                      </p>
-                    </div>
+                  <div>
+                    <h2 className="text-xl font-bold text-slate-900">
+                      Dashboard Reliability (MTTR & MTBF)
+                    </h2>
+                    <p className="text-xs text-slate-500">
+                      Analisis keandalan mesin otomatis dari riwayat Daily
+                      Activity (transisi status Rusak ke Normal) dan akumulasi
+                      Run Hour.
+                    </p>
                   </div>
 
-                  {/* Filter Dashboard */}
                   <div className="bg-white p-4 rounded-xl border border-slate-200 shadow-sm grid grid-cols-1 sm:grid-cols-3 gap-3">
                     <div>
                       <label className="block text-xs font-semibold text-slate-500 mb-1">
@@ -919,7 +1145,6 @@
                     </div>
                   </div>
 
-                  {/* KPI Cards: MTTR, MTBF, Availability, Total Kerusakan */}
                   <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
                     <div className="bg-white p-5 rounded-xl border border-slate-200 shadow-sm">
                       <div className="flex items-center justify-between">
@@ -1011,7 +1236,6 @@
                     </div>
                   </div>
 
-                  {/* Tabel Detail MTTR & MTBF Per Asset */}
                   <div className="bg-white rounded-xl border border-slate-200 shadow-sm overflow-x-auto">
                     <div className="px-4 py-3.5 border-b border-slate-100 flex flex-col sm:flex-row sm:items-center justify-between gap-2">
                       <h3 className="font-bold text-slate-800 text-sm">
@@ -1092,19 +1316,17 @@
                               )}
                             </td>
                             <td className="py-3 px-4 whitespace-nowrap">
-                              <div className="flex items-center gap-2">
-                                <span
-                                  className={`font-mono text-xs font-bold ${
-                                    item.availability >= 95
-                                      ? "text-emerald-600"
-                                      : item.availability >= 80
-                                        ? "text-amber-600"
-                                        : "text-rose-600"
-                                  }`}
-                                >
-                                  {item.availability.toFixed(1)}%
-                                </span>
-                              </div>
+                              <span
+                                className={`font-mono text-xs font-bold ${
+                                  item.availability >= 95
+                                    ? "text-emerald-600"
+                                    : item.availability >= 80
+                                      ? "text-amber-600"
+                                      : "text-rose-600"
+                                }`}
+                              >
+                                {item.availability.toFixed(1)}%
+                              </span>
                             </td>
                             <td className="py-3 px-4 whitespace-nowrap">
                               <span
@@ -1127,9 +1349,216 @@
                 </div>
               )}
 
-              {/* ============================================================== */}
-              {/* PAGE 1: DAILY ACTIVITY (WITH POPOUT MODAL)                     */}
-              {/* ============================================================== */}
+              {/* PAGE: SCHEDULE MAINTENANCE */}
+              {activePage === "schedule" && (
+                <div className="space-y-5">
+                  <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                    <div>
+                      <h2 className="text-xl font-bold text-slate-900">
+                        Schedule Preventive Maintenance
+                      </h2>
+                      <p className="text-xs text-slate-500">
+                        Atur jadwal perawatan berkala (ganti oli, greasing,
+                        cleaning, kalibrasi) untuk masing-masing asset.
+                      </p>
+                    </div>
+                    <button
+                      onClick={openCreateScheduleModal}
+                      className="bg-blue-600 hover:bg-blue-700 text-white text-xs font-semibold px-4 py-2.5 rounded-xl shadow-sm transition"
+                    >
+                      + Set Jadwal Baru
+                    </button>
+                  </div>
+
+                  <div className="grid grid-cols-2 md:grid-cols-4 gap-3">
+                    <div className="bg-white p-4 rounded-xl border border-slate-200 shadow-sm">
+                      <p className="text-xs text-slate-500">
+                        Total Jadwal Aktif
+                      </p>
+                      <p className="text-2xl font-bold text-slate-900 mt-1">
+                        {scheduleStats.total}
+                      </p>
+                    </div>
+                    <div className="bg-white p-4 rounded-xl border border-slate-200 shadow-sm">
+                      <p className="text-xs text-rose-600">
+                        Overdue (Terlewat)
+                      </p>
+                      <p className="text-2xl font-bold text-rose-600 mt-1">
+                        {scheduleStats.overdue}
+                      </p>
+                    </div>
+                    <div className="bg-white p-4 rounded-xl border border-slate-200 shadow-sm">
+                      <p className="text-xs text-amber-600">
+                        Due Soon (≤ 7 Hari)
+                      </p>
+                      <p className="text-2xl font-bold text-amber-500 mt-1">
+                        {scheduleStats.dueSoon}
+                      </p>
+                    </div>
+                    <div className="bg-white p-4 rounded-xl border border-slate-200 shadow-sm">
+                      <p className="text-xs text-emerald-600">
+                        Scheduled (Aman)
+                      </p>
+                      <p className="text-2xl font-bold text-emerald-600 mt-1">
+                        {scheduleStats.scheduled}
+                      </p>
+                    </div>
+                  </div>
+
+                  <div className="bg-white p-4 rounded-xl border border-slate-200 shadow-sm grid grid-cols-1 sm:grid-cols-3 gap-3">
+                    <div>
+                      <label className="block text-xs font-semibold text-slate-500 mb-1">
+                        Lokasi
+                      </label>
+                      <select
+                        value={schLokasiFilter}
+                        onChange={(e) => setSchLokasiFilter(e.target.value)}
+                        className="w-full border border-slate-300 rounded-lg px-3 py-2 text-sm bg-white"
+                      >
+                        {lokasiList.map((l) => (
+                          <option key={l} value={l}>
+                            {l}
+                          </option>
+                        ))}
+                      </select>
+                    </div>
+                    <div>
+                      <label className="block text-xs font-semibold text-slate-500 mb-1">
+                        Status Jadwal
+                      </label>
+                      <select
+                        value={schStatusFilter}
+                        onChange={(e) => setSchStatusFilter(e.target.value)}
+                        className="w-full border border-slate-300 rounded-lg px-3 py-2 text-sm bg-white"
+                      >
+                        <option value="Semua">Semua Status</option>
+                        <option value="overdue">Overdue (Terlewat)</option>
+                        <option value="due_soon">Due Soon (≤ 7 Hari)</option>
+                        <option value="scheduled">Scheduled (Aman)</option>
+                      </select>
+                    </div>
+                    <div>
+                      <label className="block text-xs font-semibold text-slate-500 mb-1">
+                        Cari Asset / Pekerjaan / PIC
+                      </label>
+                      <input
+                        type="text"
+                        placeholder="Ketik ID, asset, atau jenis kerja..."
+                        value={schSearch}
+                        onChange={(e) => setSchSearch(e.target.value)}
+                        className="w-full border border-slate-300 rounded-lg px-3 py-2 text-sm"
+                      />
+                    </div>
+                  </div>
+
+                  <div className="bg-white rounded-xl border border-slate-200 shadow-sm overflow-x-auto">
+                    <table className="w-full text-left border-collapse text-sm">
+                      <thead>
+                        <tr className="bg-slate-50 border-b border-slate-200 text-xs uppercase text-slate-500">
+                          <th className="py-3 px-4">ID & Nama Asset</th>
+                          <th className="py-3 px-4">Jenis Pekerjaan</th>
+                          <th className="py-3 px-4">Interval</th>
+                          <th className="py-3 px-4">Terakhir</th>
+                          <th className="py-3 px-4">Jadwal Berikutnya</th>
+                          <th className="py-3 px-4">Status</th>
+                          <th className="py-3 px-4">PIC</th>
+                          <th className="py-3 px-4 text-right">Aksi</th>
+                        </tr>
+                      </thead>
+                      <tbody className="divide-y divide-slate-100">
+                        {filteredSchedules.length === 0 ? (
+                          <tr>
+                            <td
+                              colSpan="8"
+                              className="text-center py-8 text-slate-400 text-sm"
+                            >
+                              Belum ada jadwal maintenance. Klik "+ Set Jadwal
+                              Baru" untuk membuat jadwal.
+                            </td>
+                          </tr>
+                        ) : (
+                          filteredSchedules.map((item, idx) => (
+                            <tr
+                              key={`${item.rowIndex}-${idx}`}
+                              className="hover:bg-slate-50/70"
+                            >
+                              <td className="py-3 px-4">
+                                <span className="text-xs font-mono font-semibold bg-slate-100 px-2 py-0.5 rounded text-slate-700">
+                                  {item.idAsset}
+                                </span>
+                                <div className="font-semibold text-slate-900 mt-1">
+                                  {item.namaAsset}
+                                </div>
+                                <div className="text-[11px] text-slate-400">
+                                  {item.lokasi}
+                                </div>
+                              </td>
+                              <td className="py-3 px-4">
+                                <div className="font-medium text-slate-800">
+                                  {item.pekerjaan}
+                                </div>
+                                {item.catatan && (
+                                  <div className="text-xs text-slate-500 mt-0.5">
+                                    {item.catatan}
+                                  </div>
+                                )}
+                              </td>
+                              <td className="py-3 px-4 font-mono text-xs text-slate-700 whitespace-nowrap">
+                                Setiap {item.intervalHari} Hari
+                              </td>
+                              <td className="py-3 px-4 font-mono text-xs text-slate-600 whitespace-nowrap">
+                                {item.lastDate || "-"}
+                              </td>
+                              <td className="py-3 px-4 font-mono text-xs font-bold text-slate-900 whitespace-nowrap">
+                                {item.nextDate || "-"}
+                              </td>
+                              <td className="py-3 px-4 whitespace-nowrap">
+                                <span
+                                  className={`text-xs font-semibold px-2.5 py-1 rounded-full ${
+                                    item.statusInfo.code === "overdue"
+                                      ? "bg-rose-100 text-rose-700"
+                                      : item.statusInfo.code === "due_soon"
+                                        ? "bg-amber-100 text-amber-700"
+                                        : "bg-emerald-100 text-emerald-700"
+                                  }`}
+                                >
+                                  {item.statusInfo.label}
+                                </span>
+                              </td>
+                              <td className="py-3 px-4 text-xs text-slate-700 font-medium">
+                                {item.pic || "-"}
+                              </td>
+                              <td className="py-3 px-4 text-right whitespace-nowrap space-x-1.5">
+                                <button
+                                  onClick={() => handleCompleteSchedule(item)}
+                                  title="Tandai selesai hari ini & lanjut ke siklus berikutnya"
+                                  className="text-xs font-semibold text-emerald-700 hover:bg-emerald-50 px-2.5 py-1.5 rounded-lg border border-emerald-200 transition"
+                                >
+                                  ✓ Selesai
+                                </button>
+                                <button
+                                  onClick={() => openEditScheduleModal(item)}
+                                  className="text-xs font-semibold text-blue-600 hover:bg-blue-50 px-2.5 py-1.5 rounded-lg border border-blue-200 transition"
+                                >
+                                  Edit
+                                </button>
+                                <button
+                                  onClick={() => handleDeleteSchedule(item)}
+                                  className="text-xs font-semibold text-rose-600 hover:bg-rose-50 px-2.5 py-1.5 rounded-lg border border-rose-200 transition"
+                                >
+                                  Hapus
+                                </button>
+                              </td>
+                            </tr>
+                          ))
+                        )}
+                      </tbody>
+                    </table>
+                  </div>
+                </div>
+              )}
+
+              {/* PAGE: DAILY ACTIVITY */}
               {activePage === "daily" && (
                 <div className="space-y-5">
                   <div>
@@ -1293,9 +1722,7 @@
                 </div>
               )}
 
-              {/* ============================================================== */}
-              {/* PAGE 2: TRACKER DAILY ACTIVITY                                 */}
-              {/* ============================================================== */}
+              {/* PAGE: TRACKER DAILY ACTIVITY */}
               {activePage === "tracker" && (
                 <div className="space-y-5">
                   <div>
@@ -1507,9 +1934,7 @@
                 </div>
               )}
 
-              {/* ============================================================== */}
-              {/* PAGE 3: MASTER ASSETS (CRUD)                                   */}
-              {/* ============================================================== */}
+              {/* PAGE: MASTER ASSETS */}
               {activePage === "assets" && (
                 <div className="space-y-5">
                   <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
@@ -1657,9 +2082,7 @@
                 </div>
               )}
 
-              {/* ============================================================== */}
-              {/* PAGE 4: MASTER BOM (CRUD)                                      */}
-              {/* ============================================================== */}
+              {/* PAGE: MASTER BOM */}
               {activePage === "bom" && (
                 <div className="space-y-5">
                   <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
@@ -1821,9 +2244,243 @@
               )}
             </main>
 
-            {/* ============================================================== */}
-            {/* POPOUT MODAL: INPUT / UPDATE DAILY ACTIVITY (2 FOTO)           */}
-            {/* ============================================================== */}
+            {/* MODAL: SET / EDIT SCHEDULE MAINTENANCE */}
+            {schModalOpen && editingSch && (
+              <div className="fixed inset-0 bg-slate-900/50 z-50 flex items-center justify-center p-4">
+                <div className="bg-white rounded-2xl max-w-lg w-full p-6 shadow-xl max-h-[90vh] overflow-y-auto">
+                  <div className="flex items-center justify-between border-b border-slate-100 pb-3 mb-4">
+                    <h3 className="font-bold text-slate-900">
+                      {editingSch.isNew
+                        ? "Set Jadwal Preventive Maintenance"
+                        : `Edit Jadwal: ${editingSch.idAsset}`}
+                    </h3>
+                    <button
+                      onClick={() => setSchModalOpen(false)}
+                      className="text-slate-400 hover:text-slate-600"
+                    >
+                      ✕
+                    </button>
+                  </div>
+
+                  <form
+                    onSubmit={handleSaveSchedule}
+                    className="space-y-3.5 text-sm"
+                  >
+                    {editingSch.isNew ? (
+                      <div>
+                        <label className="block text-xs font-semibold text-slate-600 mb-1">
+                          Pilih Asset *
+                        </label>
+                        <select
+                          onChange={(e) =>
+                            handleScheduleAssetSelect(e.target.value)
+                          }
+                          className="w-full border border-slate-300 rounded-lg px-3 py-2 bg-white"
+                        >
+                          {assets.map((a) => (
+                            <option key={a.uniqueKey} value={a.uniqueKey}>
+                              {a.id} — {a.asset} ({a.lokasi})
+                            </option>
+                          ))}
+                        </select>
+                      </div>
+                    ) : null}
+
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                      <div>
+                        <label className="block text-xs font-semibold text-slate-600 mb-1">
+                          ID Asset
+                        </label>
+                        <input
+                          type="text"
+                          readOnly
+                          value={editingSch.idAsset}
+                          className="w-full border border-slate-200 bg-slate-50 rounded-lg px-3 py-2 font-mono text-xs"
+                        />
+                      </div>
+                      <div>
+                        <label className="block text-xs font-semibold text-slate-600 mb-1">
+                          Nama Asset & Lokasi
+                        </label>
+                        <input
+                          type="text"
+                          readOnly
+                          value={`${editingSch.namaAsset} (${editingSch.lokasi})`}
+                          className="w-full border border-slate-200 bg-slate-50 rounded-lg px-3 py-2 text-xs"
+                        />
+                      </div>
+                    </div>
+
+                    <div>
+                      <label className="block text-xs font-semibold text-slate-600 mb-1">
+                        Jenis Maintenance / Pekerjaan *
+                      </label>
+                      <input
+                        type="text"
+                        required
+                        placeholder="Contoh: Ganti Oli & Greasing Bearing / Cleaning Filter"
+                        value={editingSch.pekerjaan}
+                        onChange={(e) =>
+                          setEditingSch({
+                            ...editingSch,
+                            pekerjaan: e.target.value,
+                          })
+                        }
+                        className="w-full border border-slate-300 rounded-lg px-3 py-2"
+                      />
+                    </div>
+
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                      <div>
+                        <label className="block text-xs font-semibold text-slate-600 mb-1">
+                          Preset Siklus
+                        </label>
+                        <select
+                          value={
+                            [7, 14, 30, 90, 180, 365].includes(
+                              Number(editingSch.intervalHari),
+                            )
+                              ? Number(editingSch.intervalHari)
+                              : "custom"
+                          }
+                          onChange={(e) => {
+                            if (e.target.value === "custom") return;
+                            const days = Number(e.target.value);
+                            setEditingSch((prev) => ({
+                              ...prev,
+                              intervalHari: days,
+                              nextDate: addDaysToDateStr(prev.lastDate, days),
+                            }));
+                          }}
+                          className="w-full border border-slate-300 rounded-lg px-3 py-2 bg-white"
+                        >
+                          <option value={7}>Mingguan (7 Hari)</option>
+                          <option value={14}>2 Mingguan (14 Hari)</option>
+                          <option value={30}>Bulanan (30 Hari)</option>
+                          <option value={90}>3 Bulanan (90 Hari)</option>
+                          <option value={180}>6 Bulanan (180 Hari)</option>
+                          <option value={365}>Tahunan (365 Hari)</option>
+                          <option value="custom">Custom Hari</option>
+                        </select>
+                      </div>
+                      <div>
+                        <label className="block text-xs font-semibold text-slate-600 mb-1">
+                          Interval (Hari) *
+                        </label>
+                        <input
+                          type="number"
+                          min="1"
+                          required
+                          value={editingSch.intervalHari}
+                          onChange={(e) => {
+                            const days = Number(e.target.value);
+                            setEditingSch((prev) => ({
+                              ...prev,
+                              intervalHari: days,
+                              nextDate: addDaysToDateStr(prev.lastDate, days),
+                            }));
+                          }}
+                          className="w-full border border-slate-300 rounded-lg px-3 py-2 font-mono"
+                        />
+                      </div>
+                    </div>
+
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                      <div>
+                        <label className="block text-xs font-semibold text-slate-600 mb-1">
+                          Terakhir Maintenance
+                        </label>
+                        <input
+                          type="date"
+                          value={editingSch.lastDate}
+                          onChange={(e) => {
+                            const newLast = e.target.value;
+                            setEditingSch((prev) => ({
+                              ...prev,
+                              lastDate: newLast,
+                              nextDate: addDaysToDateStr(
+                                newLast,
+                                prev.intervalHari,
+                              ),
+                            }));
+                          }}
+                          className="w-full border border-slate-300 rounded-lg px-3 py-2"
+                        />
+                      </div>
+                      <div>
+                        <label className="block text-xs font-semibold text-slate-600 mb-1">
+                          Jadwal Berikutnya *
+                        </label>
+                        <input
+                          type="date"
+                          required
+                          value={editingSch.nextDate}
+                          onChange={(e) =>
+                            setEditingSch({
+                              ...editingSch,
+                              nextDate: e.target.value,
+                            })
+                          }
+                          className="w-full border border-slate-300 rounded-lg px-3 py-2 font-semibold text-blue-700"
+                        />
+                      </div>
+                    </div>
+
+                    <div>
+                      <label className="block text-xs font-semibold text-slate-600 mb-1">
+                        PIC / Teknisi
+                      </label>
+                      <input
+                        type="text"
+                        placeholder="Contoh: Danur Eka"
+                        value={editingSch.pic}
+                        onChange={(e) =>
+                          setEditingSch({ ...editingSch, pic: e.target.value })
+                        }
+                        className="w-full border border-slate-300 rounded-lg px-3 py-2"
+                      />
+                    </div>
+
+                    <div>
+                      <label className="block text-xs font-semibold text-slate-600 mb-1">
+                        Catatan / Kebutuhan Sparepart
+                      </label>
+                      <textarea
+                        rows="2"
+                        placeholder="Contoh: Siapkan Oli SAE 40 2 Liter & Grease"
+                        value={editingSch.catatan}
+                        onChange={(e) =>
+                          setEditingSch({
+                            ...editingSch,
+                            catatan: e.target.value,
+                          })
+                        }
+                        className="w-full border border-slate-300 rounded-lg px-3 py-2"
+                      />
+                    </div>
+
+                    <div className="flex justify-end gap-2 pt-4 border-t border-slate-100">
+                      <button
+                        type="button"
+                        onClick={() => setSchModalOpen(false)}
+                        className="px-4 py-2 rounded-lg border border-slate-300 text-xs font-semibold text-slate-600"
+                      >
+                        Batal
+                      </button>
+                      <button
+                        type="submit"
+                        disabled={savingSch}
+                        className="px-4 py-2 rounded-lg bg-blue-600 hover:bg-blue-700 text-white text-xs font-semibold"
+                      >
+                        {savingSch ? "Menyimpan..." : "Simpan Jadwal"}
+                      </button>
+                    </div>
+                  </form>
+                </div>
+              </div>
+            )}
+
+            {/* MODAL: INPUT / UPDATE DAILY ACTIVITY */}
             {dailyModalOpen && editingDaily && (
               <div className="fixed inset-0 bg-slate-900/50 z-50 flex items-center justify-center p-4">
                 <div className="bg-white rounded-2xl max-w-lg w-full p-6 shadow-xl max-h-[90vh] overflow-y-auto">
@@ -2069,9 +2726,7 @@
               </div>
             )}
 
-            {/* ============================================================== */}
-            {/* MODAL TAMBAH / EDIT ASSET                                      */}
-            {/* ============================================================== */}
+            {/* MODAL: TAMBAH / EDIT ASSET */}
             {modalOpen && editingAsset && (
               <div className="fixed inset-0 bg-slate-900/50 z-50 flex items-center justify-center p-4">
                 <div className="bg-white rounded-2xl max-w-lg w-full p-6 shadow-xl max-h-[90vh] overflow-y-auto">
@@ -2285,9 +2940,7 @@
               </div>
             )}
 
-            {/* ============================================================== */}
-            {/* MODAL TAMBAH / EDIT BOM                                        */}
-            {/* ============================================================== */}
+            {/* MODAL: TAMBAH / EDIT BOM */}
             {bomModalOpen && editingBom && (
               <div className="fixed inset-0 bg-slate-900/50 z-50 flex items-center justify-center p-4">
                 <div className="bg-white rounded-2xl max-w-lg w-full p-6 shadow-xl max-h-[90vh] overflow-y-auto">
