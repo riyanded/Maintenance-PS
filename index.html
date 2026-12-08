@@ -91,6 +91,14 @@
         return { label: `${diffDays} hari lagi`, code: "scheduled", diffDays };
       }
 
+      function escapeHtml(str) {
+        return String(str || "")
+          .replace(/&/g, "&amp;")
+          .replace(/</g, "&lt;")
+          .replace(/>/g, "&gt;")
+          .replace(/"/g, "&quot;");
+      }
+
       function App() {
         const [activePage, setActivePage] = useState("dashboard");
         const [sidebarOpen, setSidebarOpen] = useState(false);
@@ -133,6 +141,13 @@
         const [trkStatus, setTrkStatus] = useState("Semua");
         const [trkSearch, setTrkSearch] = useState("");
 
+        // State Asset History & PDF Export
+        const [histAssetKey, setHistAssetKey] = useState("");
+        const [histLokasiFilter, setHistLokasiFilter] = useState("Semua");
+        const [histDateFrom, setHistDateFrom] = useState("");
+        const [histDateTo, setHistDateTo] = useState("");
+        const [histStatusFilter, setHistStatusFilter] = useState("Semua");
+
         // State Master Assets
         const [assetSearch, setAssetSearch] = useState("");
         const [assetLokasiFilter, setAssetLokasiFilter] = useState("Semua");
@@ -160,14 +175,16 @@
             });
             const json = await res.json();
             if (json.status === "success") {
-              setAssets(
-                (json.assets || []).map((item, idx) => ({
-                  ...item,
-                  uniqueKey: `${item.id}-${item.lokasi}-${idx}`,
-                  status: item.lastStatus || "Normal",
-                  isSent: false,
-                })),
-              );
+              const mappedAssets = (json.assets || []).map((item, idx) => ({
+                ...item,
+                uniqueKey: `${item.id}-${item.lokasi}-${idx}`,
+                status: item.lastStatus || "Normal",
+                isSent: false,
+              }));
+              setAssets(mappedAssets);
+              if (mappedAssets.length > 0) {
+                setHistAssetKey((prev) => prev || mappedAssets[0].uniqueKey);
+              }
               setHistory(json.history || []);
               setBoms(json.boms || []);
               setSchedules(json.schedules || []);
@@ -373,6 +390,245 @@
             sortedAssets,
           };
         }, [assets, history, dashLokasi, dashType, dashSearch]);
+
+        // --- LOGIC ASSET HISTORY & PDF EXPORT ---
+        const filteredHistoryDropdownAssets = useMemo(() => {
+          return assets.filter(
+            (a) =>
+              histLokasiFilter === "Semua" || a.lokasi === histLokasiFilter,
+          );
+        }, [assets, histLokasiFilter]);
+
+        const selectedHistoryAsset = useMemo(() => {
+          return (
+            filteredHistoryDropdownAssets.find(
+              (a) => a.uniqueKey === histAssetKey,
+            ) ||
+            filteredHistoryDropdownAssets[0] ||
+            null
+          );
+        }, [filteredHistoryDropdownAssets, histAssetKey]);
+
+        const selectedAssetMetrics = useMemo(() => {
+          if (!selectedHistoryAsset) return null;
+          return reliabilityMetrics.sortedAssets.find(
+            (x) => x.uniqueKey === selectedHistoryAsset.uniqueKey,
+          );
+        }, [selectedHistoryAsset, reliabilityMetrics]);
+
+        const selectedAssetLogs = useMemo(() => {
+          if (!selectedHistoryAsset) return [];
+          return history
+            .filter((h) => {
+              const matchId =
+                h.id === selectedHistoryAsset.id &&
+                h.lokasi === selectedHistoryAsset.lokasi;
+              const matchFrom = !histDateFrom || h.tanggal >= histDateFrom;
+              const matchTo = !histDateTo || h.tanggal <= histDateTo;
+              const matchSt =
+                histStatusFilter === "Semua" || h.status === histStatusFilter;
+              return matchId && matchFrom && matchTo && matchSt;
+            })
+            .sort((a, b) => {
+              const ta = parseLogTime(a) || 0;
+              const tb = parseLogTime(b) || 0;
+              if (tb !== ta) return tb - ta;
+              return (b.rowIndex || 0) - (a.rowIndex || 0);
+            });
+        }, [
+          history,
+          selectedHistoryAsset,
+          histDateFrom,
+          histDateTo,
+          histStatusFilter,
+        ]);
+
+        const selectedAssetBoms = useMemo(() => {
+          if (!selectedHistoryAsset) return [];
+          return boms.filter((b) => b.idAsset === selectedHistoryAsset.id);
+        }, [boms, selectedHistoryAsset]);
+
+        const handleExportAssetHistoryPdf = () => {
+          if (!selectedHistoryAsset) return;
+          const win = window.open("", "_blank");
+          if (!win) {
+            alert(
+              "Pop-up diblokir browser. Harap izinkan pop-up untuk mencetak / menyimpan PDF.",
+            );
+            return;
+          }
+
+          const todayPrinted = new Date().toLocaleDateString("id-ID", {
+            day: "2-digit",
+            month: "long",
+            year: "numeric",
+          });
+          const periodeStr =
+            histDateFrom || histDateTo
+              ? `${histDateFrom || "Awal"} s/d ${histDateTo || "Sekarang"}`
+              : "Semua Periode";
+
+          const mttrTxt =
+            selectedAssetMetrics && selectedAssetMetrics.mttr > 0
+              ? `${selectedAssetMetrics.mttr.toFixed(1)} Jam`
+              : "-";
+          const mtbfTxt =
+            selectedAssetMetrics && selectedAssetMetrics.mtbf > 0
+              ? `${selectedAssetMetrics.mtbf.toFixed(1)} Jam`
+              : "-";
+          const availTxt = selectedAssetMetrics
+            ? `${selectedAssetMetrics.availability.toFixed(1)}%`
+            : "100.0%";
+
+          const rowsHtml =
+            selectedAssetLogs.length === 0
+              ? `<tr><td colspan="7" style="text-align:center; padding:16px; color:#64748b;">Tidak ada riwayat aktivitas pada periode ini.</td></tr>`
+              : selectedAssetLogs
+                  .map((log, i) => {
+                    const badgeBg =
+                      log.status === "Normal"
+                        ? "#dcfce7; color:#15803d;"
+                        : log.status === "Warning"
+                          ? "#fef3c7; color:#b45309;"
+                          : "#fee2e2; color:#b91c1c;";
+                    const fotoLinks = [
+                      log.foto1
+                        ? `<a href="${escapeHtml(log.foto1)}" target="_blank">Foto 1</a>`
+                        : "",
+                      log.foto2
+                        ? `<a href="${escapeHtml(log.foto2)}" target="_blank">Foto 2</a>`
+                        : "",
+                    ]
+                      .filter(Boolean)
+                      .join(" | ");
+
+                    return `
+                    <tr>
+                      <td style="text-align:center;">${i + 1}</td>
+                      <td style="white-space:nowrap;"><strong>${escapeHtml(log.tanggal)}</strong><br/><span style="font-size:10px; color:#64748b;">${escapeHtml(log.timestamp)}</span></td>
+                      <td>${escapeHtml(log.teknisi)}</td>
+                      <td style="text-align:right; font-family:monospace;">${log.runHour ? escapeHtml(log.runHour) + " Hr" : "-"}</td>
+                      <td style="text-align:center;"><span style="padding:2px 8px; border-radius:99px; font-weight:bold; font-size:10px; background:${badgeBg}">${escapeHtml(log.status)}</span></td>
+                      <td>${escapeHtml(log.catatan || "-")}</td>
+                      <td style="font-size:10px;">${fotoLinks || "-"}</td>
+                    </tr>
+                  `;
+                  })
+                  .join("");
+
+          const htmlContent = `
+          <!DOCTYPE html>
+          <html lang="id">
+          <head>
+            <meta charset="UTF-8" />
+            <title>Laporan History Asset - ${escapeHtml(selectedHistoryAsset.id)}</title>
+            <style>
+              @page { size: A4 portrait; margin: 14mm; }
+              body { font-family: Arial, Helvetica, sans-serif; color: #1e293b; font-size: 12px; line-height: 1.45; margin: 0; }
+              .header { display: flex; justify-content: space-between; align-items: flex-start; border-bottom: 2px solid #1d4ed8; padding-bottom: 10px; margin-bottom: 14px; }
+              .title { font-size: 18px; font-weight: bold; color: #0f172a; margin: 0; }
+              .subtitle { font-size: 11px; color: #475569; margin-top: 2px; }
+              .info-grid { display: table; width: 100%; border-collapse: collapse; margin-bottom: 14px; background: #f8fafc; border: 1px solid #cbd5e1; }
+              .info-row { display: table-row; }
+              .info-cell { display: table-cell; padding: 6px 10px; border: 1px solid #e2e8f0; width: 25%; }
+              .info-label { font-size: 10px; text-transform: uppercase; color: #64748b; font-weight: bold; display: block; }
+              .info-val { font-size: 12px; font-weight: bold; color: #0f172a; }
+              .kpi-bar { display: flex; gap: 10px; margin-bottom: 14px; }
+              .kpi-box { flex: 1; border: 1px solid #cbd5e1; border-radius: 6px; padding: 8px 10px; background: #ffffff; }
+              .kpi-box .lbl { font-size: 10px; color: #64748b; text-transform: uppercase; }
+              .kpi-box .num { font-size: 14px; font-weight: bold; margin-top: 2px; }
+              table.log-table { width: 100%; border-collapse: collapse; margin-top: 6px; }
+              table.log-table th { background: #1e293b; color: #ffffff; font-size: 10px; text-transform: uppercase; padding: 7px 8px; text-align: left; border: 1px solid #1e293b; }
+              table.log-table td { padding: 7px 8px; border: 1px solid #cbd5e1; vertical-align: top; font-size: 11px; }
+              table.log-table tr:nth-child(even) { background: #f8fafc; }
+              .footer-sign { margin-top: 28px; display: flex; justify-content: space-between; page-break-inside: avoid; }
+              .sign-box { width: 200px; text-align: center; }
+              .sign-line { margin-top: 55px; border-top: 1px solid #475569; padding-top: 4px; font-size: 11px; }
+              @media print {
+                .no-print { display: none; }
+              }
+            </style>
+          </head>
+          <body>
+            <div class="no-print" style="background:#eff6ff; border:1px solid #bfdbfe; padding:10px 14px; margin-bottom:14px; border-radius:8px; display:flex; justify-content:space-between; align-items:center;">
+              <span style="font-size:12px; color:#1e40af;">Pilih <strong>Save as PDF / Simpan sebagai PDF</strong> pada jendela cetak untuk mengunduh file PDF.</span>
+              <button onclick="window.print()" style="background:#2563eb; color:#fff; border:none; padding:7px 14px; border-radius:6px; font-weight:bold; cursor:pointer;">Cetak / Simpan PDF</button>
+            </div>
+
+            <div class="header">
+              <div>
+                <h1 class="title">LAPORAN RIWAYAT MAINTENANCE ASSET</h1>
+                <div class="subtitle">WTP Maintenance Management System • Periode: ${escapeHtml(periodeStr)}</div>
+              </div>
+              <div style="text-align:right; font-size:11px; color:#475569;">
+                <div>Dicetak pada:</div>
+                <strong>${escapeHtml(todayPrinted)}</strong>
+              </div>
+            </div>
+
+            <div class="info-grid">
+              <div class="info-row">
+                <div class="info-cell"><span class="info-label">ID Asset</span><span class="info-val">${escapeHtml(selectedHistoryAsset.id)}</span></div>
+                <div class="info-cell"><span class="info-label">Nama Asset</span><span class="info-val">${escapeHtml(selectedHistoryAsset.asset)}</span></div>
+                <div class="info-cell"><span class="info-label">Lokasi</span><span class="info-val">${escapeHtml(selectedHistoryAsset.lokasi)}</span></div>
+                <div class="info-cell"><span class="info-label">Tipe Unit</span><span class="info-val">${escapeHtml(selectedHistoryAsset.type)}</span></div>
+              </div>
+              <div class="info-row">
+                <div class="info-cell"><span class="info-label">Kondisi Terkini</span><span class="info-val">${escapeHtml(selectedHistoryAsset.kondisi)}</span></div>
+                <div class="info-cell"><span class="info-label">Total Run Hour</span><span class="info-val">${selectedHistoryAsset.runHour ? escapeHtml(selectedHistoryAsset.runHour) + " Jam" : "-"}</span></div>
+                <div class="info-cell" colspan="2"><span class="info-label">Brand / Spesifikasi</span><span class="info-val" style="font-weight:normal; font-size:11px;">${escapeHtml(selectedHistoryAsset.brand || "-")}</span></div>
+              </div>
+            </div>
+
+            <div class="kpi-bar">
+              <div class="kpi-box"><div class="lbl">Total Log Inspeksi</div><div class="num">${selectedAssetLogs.length}x</div></div>
+              <div class="kpi-box"><div class="lbl">Jumlah Kerusakan</div><div class="num" style="color:#b91c1c;">${selectedAssetMetrics ? selectedAssetMetrics.failureCount : 0}x</div></div>
+              <div class="kpi-box"><div class="lbl">MTTR (Rata-rata Perbaikan)</div><div class="num" style="color:#b45309;">${mttrTxt}</div></div>
+              <div class="kpi-box"><div class="lbl">MTBF (Antar Kerusakan)</div><div class="num" style="color:#1d4ed8;">${mtbfTxt}</div></div>
+              <div class="kpi-box"><div class="lbl">Availability</div><div class="num" style="color:#15803d;">${availTxt}</div></div>
+            </div>
+
+            <table class="log-table">
+              <thead>
+                <tr>
+                  <th style="width:28px; text-align:center;">No</th>
+                  <th style="width:95px;">Tanggal</th>
+                  <th style="width:100px;">Teknisi</th>
+                  <th style="width:65px; text-align:right;">RunHour</th>
+                  <th style="width:70px; text-align:center;">Status</th>
+                  <th>Catatan / Tindakan Perbaikan</th>
+                  <th style="width:85px;">Dokumentasi</th>
+                </tr>
+              </thead>
+              <tbody>
+                ${rowsHtml}
+              </tbody>
+            </table>
+
+            <div class="footer-sign">
+              <div class="sign-box">
+                <div>Dibuat Oleh,</div>
+                <div class="sign-line">Teknisi Maintenance</div>
+              </div>
+              <div class="sign-box">
+                <div>Diperiksa & Disetujui Oleh,</div>
+                <div class="sign-line">Supervisor / Engineering</div>
+              </div>
+            </div>
+
+            <script>
+              window.onload = function() {
+                setTimeout(function() { window.print(); }, 350);
+              };
+            <\/script>
+          </body>
+          </html>
+        `;
+
+          win.document.open();
+          win.document.write(htmlContent);
+          win.document.close();
+        };
 
         // --- LOGIC SCHEDULE MAINTENANCE ---
         const enrichedSchedules = useMemo(() => {
@@ -952,6 +1208,11 @@
             id: "tracker",
             label: "Tracker Activity",
             desc: "Riwayat Daily Activity",
+          },
+          {
+            id: "history_pdf",
+            label: "Asset History & PDF",
+            desc: "Riwayat per Unit & Export PDF",
           },
           { id: "assets", label: "Master Assets", desc: "Kelola Data Asset" },
           { id: "bom", label: "Master BOM", desc: "Sparepart & Spesifikasi" },
@@ -1896,6 +2157,306 @@
                                 </span>
                               </td>
                               <td className="py-3 px-4 text-slate-600 max-w-xs">
+                                {row.catatan || "-"}
+                              </td>
+                              <td className="py-3 px-4 whitespace-nowrap">
+                                <div className="flex flex-col gap-1 text-xs">
+                                  {row.foto1 && (
+                                    <a
+                                      href={row.foto1}
+                                      target="_blank"
+                                      rel="noopener noreferrer"
+                                      className="text-blue-600 font-semibold hover:underline"
+                                    >
+                                      Foto 1 ↗
+                                    </a>
+                                  )}
+                                  {row.foto2 && (
+                                    <a
+                                      href={row.foto2}
+                                      target="_blank"
+                                      rel="noopener noreferrer"
+                                      className="text-blue-600 font-semibold hover:underline"
+                                    >
+                                      Foto 2 ↗
+                                    </a>
+                                  )}
+                                  {!row.foto1 && !row.foto2 && (
+                                    <span className="text-slate-400">-</span>
+                                  )}
+                                </div>
+                              </td>
+                            </tr>
+                          ))
+                        )}
+                      </tbody>
+                    </table>
+                  </div>
+                </div>
+              )}
+
+              {/* PAGE NEW: ASSET HISTORY & EXPORT PDF */}
+              {activePage === "history_pdf" && (
+                <div className="space-y-5">
+                  <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                    <div>
+                      <h2 className="text-xl font-bold text-slate-900">
+                        Asset History & Laporan PDF
+                      </h2>
+                      <p className="text-xs text-slate-500">
+                        Pilih unit mesin untuk melihat seluruh riwayat inspeksi
+                        & perbaikan serta mencetaknya ke dalam file PDF.
+                      </p>
+                    </div>
+                    <button
+                      onClick={handleExportAssetHistoryPdf}
+                      disabled={!selectedHistoryAsset}
+                      className="bg-rose-600 hover:bg-rose-700 disabled:bg-slate-400 text-white text-xs font-semibold px-4 py-2.5 rounded-xl shadow-sm transition flex items-center gap-2 self-start sm:self-auto"
+                    >
+                      <span>📄 Export / Cetak PDF</span>
+                    </button>
+                  </div>
+
+                  {/* Filter Pemilihan Asset & Periode */}
+                  <div className="bg-white p-4 rounded-xl border border-slate-200 shadow-sm grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-3">
+                    <div>
+                      <label className="block text-xs font-semibold text-slate-500 mb-1">
+                        Filter Lokasi
+                      </label>
+                      <select
+                        value={histLokasiFilter}
+                        onChange={(e) => {
+                          const newLok = e.target.value;
+                          setHistLokasiFilter(newLok);
+                          const firstMatch = assets.find(
+                            (a) => newLok === "Semua" || a.lokasi === newLok,
+                          );
+                          if (firstMatch) setHistAssetKey(firstMatch.uniqueKey);
+                        }}
+                        className="w-full border border-slate-300 rounded-lg px-3 py-2 text-sm bg-white"
+                      >
+                        {lokasiList.map((l) => (
+                          <option key={l} value={l}>
+                            {l}
+                          </option>
+                        ))}
+                      </select>
+                    </div>
+
+                    <div className="lg:col-span-2">
+                      <label className="block text-xs font-semibold text-slate-500 mb-1">
+                        Pilih Asset *
+                      </label>
+                      <select
+                        value={
+                          selectedHistoryAsset
+                            ? selectedHistoryAsset.uniqueKey
+                            : ""
+                        }
+                        onChange={(e) => setHistAssetKey(e.target.value)}
+                        className="w-full border border-slate-300 rounded-lg px-3 py-2 text-sm bg-white font-medium"
+                      >
+                        {filteredHistoryDropdownAssets.map((a) => (
+                          <option key={a.uniqueKey} value={a.uniqueKey}>
+                            {a.id} — {a.asset} ({a.lokasi})
+                          </option>
+                        ))}
+                      </select>
+                    </div>
+
+                    <div>
+                      <label className="block text-xs font-semibold text-slate-500 mb-1">
+                        Dari Tanggal
+                      </label>
+                      <input
+                        type="date"
+                        value={histDateFrom}
+                        onChange={(e) => setHistDateFrom(e.target.value)}
+                        className="w-full border border-slate-300 rounded-lg px-3 py-2 text-sm"
+                      />
+                    </div>
+
+                    <div>
+                      <label className="block text-xs font-semibold text-slate-500 mb-1">
+                        Sampai Tanggal
+                      </label>
+                      <input
+                        type="date"
+                        value={histDateTo}
+                        onChange={(e) => setHistDateTo(e.target.value)}
+                        className="w-full border border-slate-300 rounded-lg px-3 py-2 text-sm"
+                      />
+                    </div>
+                  </div>
+
+                  {/* Kartu Identitas & KPI Asset Terpilih */}
+                  {selectedHistoryAsset && (
+                    <div className="bg-white p-5 rounded-xl border border-slate-200 shadow-sm space-y-4">
+                      <div className="flex flex-col md:flex-row md:items-center justify-between gap-3 border-b border-slate-100 pb-4">
+                        <div>
+                          <div className="flex flex-wrap items-center gap-2">
+                            <span className="text-xs font-mono font-bold bg-slate-100 text-slate-800 px-2.5 py-0.5 rounded">
+                              {selectedHistoryAsset.id}
+                            </span>
+                            <span className="text-xs font-medium bg-blue-50 text-blue-700 px-2.5 py-0.5 rounded">
+                              {selectedHistoryAsset.lokasi}
+                            </span>
+                            <span className="text-xs font-medium bg-slate-100 text-slate-600 px-2.5 py-0.5 rounded">
+                              {selectedHistoryAsset.type}
+                            </span>
+                            <span
+                              className={`text-xs font-semibold px-2.5 py-0.5 rounded-full ${
+                                selectedHistoryAsset.kondisi === "Normal"
+                                  ? "bg-emerald-100 text-emerald-700"
+                                  : selectedHistoryAsset.kondisi === "Warning"
+                                    ? "bg-amber-100 text-amber-700"
+                                    : "bg-rose-100 text-rose-700"
+                              }`}
+                            >
+                              {selectedHistoryAsset.kondisi}
+                            </span>
+                          </div>
+                          <h3 className="text-lg font-bold text-slate-900 mt-1.5">
+                            {selectedHistoryAsset.asset}
+                          </h3>
+                          {selectedHistoryAsset.brand && (
+                            <p className="text-xs text-slate-500 mt-1 whitespace-pre-line">
+                              {selectedHistoryAsset.brand}
+                            </p>
+                          )}
+                        </div>
+
+                        <div className="flex items-center gap-2">
+                          <label className="text-xs text-slate-500">
+                            Status Log:
+                          </label>
+                          <select
+                            value={histStatusFilter}
+                            onChange={(e) =>
+                              setHistStatusFilter(e.target.value)
+                            }
+                            className="border border-slate-300 rounded-lg px-2.5 py-1.5 text-xs bg-white"
+                          >
+                            <option value="Semua">Semua</option>
+                            <option value="Normal">Normal</option>
+                            <option value="Warning">Warning</option>
+                            <option value="Rusak">Rusak</option>
+                          </select>
+                        </div>
+                      </div>
+
+                      <div className="grid grid-cols-2 sm:grid-cols-5 gap-3">
+                        <div className="bg-slate-50 p-3 rounded-lg border border-slate-100">
+                          <p className="text-[11px] text-slate-500">
+                            Total Riwayat Log
+                          </p>
+                          <p className="text-lg font-bold text-slate-900 font-mono mt-0.5">
+                            {selectedAssetLogs.length}x
+                          </p>
+                        </div>
+                        <div className="bg-slate-50 p-3 rounded-lg border border-slate-100">
+                          <p className="text-[11px] text-slate-500">
+                            Total Run Hour
+                          </p>
+                          <p className="text-lg font-bold text-slate-900 font-mono mt-0.5">
+                            {selectedHistoryAsset.runHour
+                              ? `${selectedHistoryAsset.runHour} Hr`
+                              : "-"}
+                          </p>
+                        </div>
+                        <div className="bg-slate-50 p-3 rounded-lg border border-slate-100">
+                          <p className="text-[11px] text-slate-500">MTTR</p>
+                          <p className="text-lg font-bold text-amber-700 font-mono mt-0.5">
+                            {selectedAssetMetrics &&
+                            selectedAssetMetrics.mttr > 0
+                              ? `${selectedAssetMetrics.mttr.toFixed(1)} Hr`
+                              : "-"}
+                          </p>
+                        </div>
+                        <div className="bg-slate-50 p-3 rounded-lg border border-slate-100">
+                          <p className="text-[11px] text-slate-500">MTBF</p>
+                          <p className="text-lg font-bold text-blue-700 font-mono mt-0.5">
+                            {selectedAssetMetrics &&
+                            selectedAssetMetrics.mtbf > 0
+                              ? `${selectedAssetMetrics.mtbf.toFixed(1)} Hr`
+                              : "-"}
+                          </p>
+                        </div>
+                        <div className="bg-slate-50 p-3 rounded-lg border border-slate-100">
+                          <p className="text-[11px] text-slate-500">
+                            Availability
+                          </p>
+                          <p className="text-lg font-bold text-emerald-600 font-mono mt-0.5">
+                            {selectedAssetMetrics
+                              ? `${selectedAssetMetrics.availability.toFixed(1)}%`
+                              : "100.0%"}
+                          </p>
+                        </div>
+                      </div>
+                    </div>
+                  )}
+
+                  {/* Tabel Riwayat Activity Unit Terpilih */}
+                  <div className="bg-white rounded-xl border border-slate-200 shadow-sm overflow-x-auto">
+                    <table className="w-full text-left border-collapse text-sm">
+                      <thead>
+                        <tr className="bg-slate-50 border-b border-slate-200 text-xs uppercase text-slate-500">
+                          <th className="py-3 px-4 w-12 text-center">No</th>
+                          <th className="py-3 px-4">Tanggal / Waktu</th>
+                          <th className="py-3 px-4">Teknisi</th>
+                          <th className="py-3 px-4">RunHour</th>
+                          <th className="py-3 px-4">Status</th>
+                          <th className="py-3 px-4">
+                            Catatan / Detail Pekerjaan
+                          </th>
+                          <th className="py-3 px-4">Dokumentasi</th>
+                        </tr>
+                      </thead>
+                      <tbody className="divide-y divide-slate-100">
+                        {selectedAssetLogs.length === 0 ? (
+                          <tr>
+                            <td
+                              colSpan="7"
+                              className="text-center py-8 text-slate-400 text-sm"
+                            >
+                              Belum ada catatan aktivitas untuk asset ini pada
+                              rentang filter yang dipilih.
+                            </td>
+                          </tr>
+                        ) : (
+                          selectedAssetLogs.map((row, idx) => (
+                            <tr key={idx} className="hover:bg-slate-50/70">
+                              <td className="py-3 px-4 text-center font-mono text-xs text-slate-500">
+                                {idx + 1}
+                              </td>
+                              <td className="py-3 px-4 whitespace-nowrap">
+                                <div className="font-semibold text-slate-800">
+                                  {row.tanggal}
+                                </div>
+                                <div className="text-[11px] text-slate-400">
+                                  {row.timestamp}
+                                </div>
+                              </td>
+                              <td className="py-3 px-4 font-medium text-slate-700">
+                                {row.teknisi}
+                              </td>
+                              <td className="py-3 px-4 font-mono text-xs text-slate-700 whitespace-nowrap">
+                                {row.runHour ? `${row.runHour} Hr` : "-"}
+                              </td>
+                              <td className="py-3 px-4 whitespace-nowrap">
+                                <span
+                                  className={`text-xs font-semibold px-2.5 py-1 rounded-full ${
+                                    row.status === "Normal"
+                                      ? "bg-emerald-100 text-emerald-700"
+                                      : row.status === "Warning"
+                                        ? "bg-amber-100 text-amber-700"
+                                        : "bg-rose-100 text-rose-700"
+                                  }`}
+                                >
+                                  {row.status}
+                                </span>
+                              </td>
+                              <td className="py-3 px-4 text-slate-700 max-w-md whitespace-pre-line">
                                 {row.catatan || "-"}
                               </td>
                               <td className="py-3 px-4 whitespace-nowrap">
