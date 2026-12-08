@@ -99,6 +99,22 @@
           .replace(/"/g, "&quot;");
       }
 
+      // Konversi URL Google Drive menjadi URL gambar langsung agar muncul di laporan cetak/PDF
+      function getDirectDriveImgUrl(url) {
+        if (!url) return "";
+        const str = String(url).trim();
+        if (str.startsWith("data:image")) return str;
+        const matchFile = str.match(/\/file\/d\/([a-zA-Z0-9_-]+)/);
+        if (matchFile && matchFile[1]) {
+          return `https://drive.google.com/thumbnail?id=${matchFile[1]}&sz=w600`;
+        }
+        const matchId = str.match(/[?&]id=([a-zA-Z0-9_-]+)/);
+        if (matchId && matchId[1]) {
+          return `https://drive.google.com/thumbnail?id=${matchId[1]}&sz=w600`;
+        }
+        return str;
+      }
+
       function App() {
         const [activePage, setActivePage] = useState("dashboard");
         const [sidebarOpen, setSidebarOpen] = useState(false);
@@ -443,11 +459,6 @@
           histStatusFilter,
         ]);
 
-        const selectedAssetBoms = useMemo(() => {
-          if (!selectedHistoryAsset) return [];
-          return boms.filter((b) => b.idAsset === selectedHistoryAsset.id);
-        }, [boms, selectedHistoryAsset]);
-
         const handleExportAssetHistoryPdf = () => {
           if (!selectedHistoryAsset) return;
           const win = window.open("", "_blank");
@@ -491,16 +502,20 @@
                         : log.status === "Warning"
                           ? "#fef3c7; color:#b45309;"
                           : "#fee2e2; color:#b91c1c;";
-                    const fotoLinks = [
-                      log.foto1
-                        ? `<a href="${escapeHtml(log.foto1)}" target="_blank">Foto 1</a>`
+
+                    const img1Src = getDirectDriveImgUrl(log.foto1);
+                    const img2Src = getDirectDriveImgUrl(log.foto2);
+
+                    const fotoHtml = [
+                      img1Src
+                        ? `<div style="margin-bottom:4px;"><img src="${escapeHtml(img1Src)}" alt="Foto 1" class="doc-img" onerror="this.style.display='none'" /></div>`
                         : "",
-                      log.foto2
-                        ? `<a href="${escapeHtml(log.foto2)}" target="_blank">Foto 2</a>`
+                      img2Src
+                        ? `<div><img src="${escapeHtml(img2Src)}" alt="Foto 2" class="doc-img" onerror="this.style.display='none'" /></div>`
                         : "",
                     ]
                       .filter(Boolean)
-                      .join(" | ");
+                      .join("");
 
                     return `
                     <tr>
@@ -510,7 +525,7 @@
                       <td style="text-align:right; font-family:monospace;">${log.runHour ? escapeHtml(log.runHour) + " Hr" : "-"}</td>
                       <td style="text-align:center;"><span style="padding:2px 8px; border-radius:99px; font-weight:bold; font-size:10px; background:${badgeBg}">${escapeHtml(log.status)}</span></td>
                       <td>${escapeHtml(log.catatan || "-")}</td>
-                      <td style="font-size:10px;">${fotoLinks || "-"}</td>
+                      <td style="text-align:center;">${fotoHtml || "-"}</td>
                     </tr>
                   `;
                   })
@@ -540,21 +555,15 @@
               table.log-table { width: 100%; border-collapse: collapse; margin-top: 6px; }
               table.log-table th { background: #1e293b; color: #ffffff; font-size: 10px; text-transform: uppercase; padding: 7px 8px; text-align: left; border: 1px solid #1e293b; }
               table.log-table td { padding: 7px 8px; border: 1px solid #cbd5e1; vertical-align: top; font-size: 11px; }
+              table.log-table tr { page-break-inside: avoid; }
               table.log-table tr:nth-child(even) { background: #f8fafc; }
+              .doc-img { width: 110px; height: auto; max-height: 95px; object-fit: cover; border: 1px solid #cbd5e1; border-radius: 4px; display: block; margin: 0 auto; }
               .footer-sign { margin-top: 28px; display: flex; justify-content: space-between; page-break-inside: avoid; }
               .sign-box { width: 200px; text-align: center; }
               .sign-line { margin-top: 55px; border-top: 1px solid #475569; padding-top: 4px; font-size: 11px; }
-              @media print {
-                .no-print { display: none; }
-              }
             </style>
           </head>
           <body>
-            <div class="no-print" style="background:#eff6ff; border:1px solid #bfdbfe; padding:10px 14px; margin-bottom:14px; border-radius:8px; display:flex; justify-content:space-between; align-items:center;">
-              <span style="font-size:12px; color:#1e40af;">Pilih <strong>Save as PDF / Simpan sebagai PDF</strong> pada jendela cetak untuk mengunduh file PDF.</span>
-              <button onclick="window.print()" style="background:#2563eb; color:#fff; border:none; padding:7px 14px; border-radius:6px; font-weight:bold; cursor:pointer;">Cetak / Simpan PDF</button>
-            </div>
-
             <div class="header">
               <div>
                 <h1 class="title">LAPORAN RIWAYAT MAINTENANCE ASSET</h1>
@@ -591,13 +600,13 @@
             <table class="log-table">
               <thead>
                 <tr>
-                  <th style="width:28px; text-align:center;">No</th>
-                  <th style="width:95px;">Tanggal</th>
-                  <th style="width:100px;">Teknisi</th>
-                  <th style="width:65px; text-align:right;">RunHour</th>
-                  <th style="width:70px; text-align:center;">Status</th>
+                  <th style="width:26px; text-align:center;">No</th>
+                  <th style="width:85px;">Tanggal</th>
+                  <th style="width:85px;">Teknisi</th>
+                  <th style="width:60px; text-align:right;">RunHour</th>
+                  <th style="width:65px; text-align:center;">Status</th>
                   <th>Catatan / Tindakan Perbaikan</th>
-                  <th style="width:85px;">Dokumentasi</th>
+                  <th style="width:120px; text-align:center;">Dokumentasi</th>
                 </tr>
               </thead>
               <tbody>
@@ -618,7 +627,21 @@
 
             <script>
               window.onload = function() {
-                setTimeout(function() { window.print(); }, 350);
+                var imgs = Array.from(document.querySelectorAll('img'));
+                if (imgs.length === 0) {
+                  setTimeout(function() { window.print(); }, 250);
+                  return;
+                }
+                var promises = imgs.map(function(img) {
+                  if (img.complete) return Promise.resolve();
+                  return new Promise(function(resolve) {
+                    img.onload = resolve;
+                    img.onerror = resolve;
+                  });
+                });
+                Promise.all(promises).then(function() {
+                  setTimeout(function() { window.print(); }, 300);
+                });
               };
             <\/script>
           </body>
@@ -2195,7 +2218,7 @@
                 </div>
               )}
 
-              {/* PAGE NEW: ASSET HISTORY & EXPORT PDF */}
+              {/* PAGE: ASSET HISTORY & EXPORT PDF */}
               {activePage === "history_pdf" && (
                 <div className="space-y-5">
                   <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
@@ -2205,7 +2228,8 @@
                       </h2>
                       <p className="text-xs text-slate-500">
                         Pilih unit mesin untuk melihat seluruh riwayat inspeksi
-                        & perbaikan serta mencetaknya ke dalam file PDF.
+                        & perbaikan serta mencetaknya ke dalam file PDF beserta
+                        foto dokumentasi.
                       </p>
                     </div>
                     <button
@@ -2459,16 +2483,20 @@
                               <td className="py-3 px-4 text-slate-700 max-w-md whitespace-pre-line">
                                 {row.catatan || "-"}
                               </td>
-                              <td className="py-3 px-4 whitespace-nowrap">
-                                <div className="flex flex-col gap-1 text-xs">
+                              <td className="py-3 px-4">
+                                <div className="flex items-center gap-2">
                                   {row.foto1 && (
                                     <a
                                       href={row.foto1}
                                       target="_blank"
                                       rel="noopener noreferrer"
-                                      className="text-blue-600 font-semibold hover:underline"
+                                      title="Klik untuk memperbesar Foto 1"
                                     >
-                                      Foto 1 ↗
+                                      <img
+                                        src={getDirectDriveImgUrl(row.foto1)}
+                                        alt="Foto 1"
+                                        className="w-12 h-12 object-cover rounded-lg border border-slate-200 hover:opacity-80 transition"
+                                      />
                                     </a>
                                   )}
                                   {row.foto2 && (
@@ -2476,13 +2504,19 @@
                                       href={row.foto2}
                                       target="_blank"
                                       rel="noopener noreferrer"
-                                      className="text-blue-600 font-semibold hover:underline"
+                                      title="Klik untuk memperbesar Foto 2"
                                     >
-                                      Foto 2 ↗
+                                      <img
+                                        src={getDirectDriveImgUrl(row.foto2)}
+                                        alt="Foto 2"
+                                        className="w-12 h-12 object-cover rounded-lg border border-slate-200 hover:opacity-80 transition"
+                                      />
                                     </a>
                                   )}
                                   {!row.foto1 && !row.foto2 && (
-                                    <span className="text-slate-400">-</span>
+                                    <span className="text-slate-400 text-xs">
+                                      -
+                                    </span>
                                   )}
                                 </div>
                               </td>
